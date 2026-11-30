@@ -1,6 +1,6 @@
 # Scenario D detection evidence — NGINX2Root (CVE-2026-123007 + kernel SCTP LPE chain) vs SBoB detection
 
-**Milestone:** M9 (issue #15) — NGINX2Root detection replay, worker + host scope.
+**Milestone:** M9 (issue #15) — NGINX2Root detection replay, worker + host scope; hardened in M10 (issue #24) — the sctp already-loaded window.
 **Lane:** `.github/workflows/nginx-detection.yml` · **Harness:** `scenarios/nginx2root/`
 **Workload contracts:** `sbobs/workload/nginx-worker.yaml` (slot 4, band `1004xx`) · `sbobs/workload/node-host.yaml` (slot 5, band `1005xx`)
 
@@ -28,7 +28,8 @@ pinned wazuh-manager 4.14.6:
 | worker shell spawn (`execve /bin/sh`) | **100411** | 100412 (8/120s) |
 | recon open `/etc/passwd` | **100421** | 100422 |
 | recon open `/etc/shadow` | 100421 + sensitive-file overlay **100401** (level 12) | 100422 / 100409 |
-| first SCTP socket → sctp module autoload (uid-0 modprobe, node-scoped key) | host-scope **100460** | — |
+| SCTP socket open (node-scoped key `sbob-sctp-socket`, worker uid 101) | host-scope **100465** (M10) | — |
+| first SCTP socket → sctp module autoload (uid-0 modprobe, node-scoped key; fresh host only) | host-scope **100460** | — |
 | C2 callback (loopback stand-in) | **100431** | 100432 (8/120s) |
 
 Host scope (slot 5), recorded corpus `host-escape.audit`:
@@ -40,19 +41,30 @@ Host scope (slot 5), recorded corpus `host-escape.audit`:
 | uid-0 read `/etc/shadow` | 100521 + overlay **100501** (level 12) | 100522 / 100509 |
 
 Gates: corpus-benign silent (×8, one session); corpus-drift expects
-100411/100421/100431/100401/100460 with sustained 100412/100422/100432;
-corpus-escape expects 100511/100521/100501 with sustained 100512/100522; live
-benign silent; live drift fires 100460 iff the sctp autoload actually happened
-on the runner (see findings). Safety: every SOCKADDR in every window is the
-declared upstream or loopback (parity checker + TDS §4).
+100411/100421/100431/100401/100460/100465 with sustained 100412/100422/100432;
+the M10 corpus `nginx-sctp-preloaded.audit` expects 100465 with 100460 silent;
+corpus-escape expects 100511/100521/100501 with sustained 100512/100522 (100565
+absent); live benign silent; live drift fires 100465 always and 100460 iff the
+sctp autoload actually happened on the runner (`SCTP_STATE` from
+`/proc/modules`); the lane then FORCES the already-loaded state (idempotent
+`modprobe sctp`) and the captured preloaded window must fire 100465 with 100460
+silent — deterministic cover, not runner luck. Safety: every SOCKADDR in every
+window is the declared upstream or loopback (parity checker + TDS §4).
 
 ## Committed findings (honest gaps, not superhero claims)
 
-1. **The kernel LPE is invisible to userspace audit.** Only the module-load
-   *event* is observable. On hosts where the sctp module is already loaded
-   there is no event at all — the lane records that variant as
-   expected-silent when the runner kernel already has sctp (live gate falls
-   back to the zero-alert assertion and the finding is logged).
+1. **The kernel LPE is invisible to userspace audit — that residual stands.**
+   The *already-loaded* window around it was closed in M10: the module-load
+   *event* (100460) only exists on a host where sctp was not yet loaded, but
+   the SCTP socket open itself is observable in both module states via the
+   arg-filtered audit line (`-S socket -F a0=2 -F a2=132`, key
+   `sbob-sctp-socket` → rule 100465, SBoB PR
+   [#48](https://github.com/DevelApp-ai/Software-Bill-of-Behavior/pull/48)).
+   The lane branches on `/proc/modules` and forces the already-loaded state
+   (idempotent `modprobe`), so both variants are proven deterministically:
+   100465 always, 100460 only in the fresh-host variant. What remains honest
+   gap: the exploit work inside the kernel itself is never observable, and on
+   a host where sctp is compiled in (=y) there is no module-load event ever.
 2. **delta-7 analog:** exe-scoped audit keys cannot tag the containerized
    nginx worker observed node-side (overlay2 paths), so worker-scope rules
    are proven on the recorded corpus while the behaviors are proven live by

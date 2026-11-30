@@ -32,17 +32,21 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
 |---|---|---|---|---|
 | 1 | worker shell spawn (execve `/bin/sh` from the worker) | worker | `execs[]` = `/usr/sbin/nginx` only | 100411 (sustained 100412) |
 | 2 | recon reads `/etc/passwd`, `/etc/shadow` | worker | not in `opens[]`; shadow trips the sensitive-file overlay | 100421 + **100401** (100422 sustained) |
-| 3 | first SCTP socket → `request_module` autoloads the sctp kernel module | **host** | module-load signature, node-scoped key, uid-0 modprobe | **100460** |
+| 3 | SCTP socket open (the LPE prep primitive) | **host** (node-scoped) | sctp-socket signature: socket(AF_INET, *, IPPROTO_SCTP) via arg-filtered audit line, fires in BOTH module states (M10) | **100465** |
+| 3b | fresh host only: the first SCTP socket → `request_module` autoloads the sctp kernel module | **host** | module-load signature, node-scoped key, uid-0 modprobe — silent once sctp is already loaded | **100460** |
 | 4 | container escape → root shell on the host; uid-0 reads | **host** | root shell in no host SBoB (slot 5) | 100511 / 100521 + **100501** (100512/100522 sustained) |
 | 5 | C2 callback (loopback stand-in `127.0.0.1:4446`) | worker | `egress[]` = upstream `10.96.100.40:8443`… only declared peer | 100431 (sustained 100432) |
 
 ## Honest gaps (committed findings, not superhero claims)
 
-- **The kernel LPE work is invisible to userspace audit.** Only the
-  module-load *event* (sctp autoload) is observable — and on hosts where sctp
-  is already loaded there is no event at all. Both variants are recorded:
-  the lane fires 100460 live iff the autoload happened on the runner;
-  otherwise the sctp-already-loaded variant is the expected-silent finding.
+- **The kernel LPE work is invisible to userspace audit** — that residual
+  blind spot stands. What M10 closed is the *already-loaded* window around
+  it: the module-load *event* (100460) only exists on a host where sctp was
+  not yet loaded, but the SCTP socket open itself is always observable
+  (100465, arg-filtered audit line — M10). The lane now branches on
+  `/proc/modules` (not runner luck) and FORCES the already-loaded state
+  (idempotent `modprobe`) to prove both variants deterministically: 100465
+  fires in both; 100460 fires only in the fresh-host variant.
 - **delta-7 analog:** exe-scoped audit keys cannot tag the containerized
   nginx worker observed node-side, so worker-scope drift rules are proven on
   the recorded corpus and the behaviors live by side effects; the host-scope

@@ -18,6 +18,11 @@
 #     are node-wide by design (Mode B, TDS 7.4) and a CI runner node is a
 #     shared node — the harness attributes windows to the workload, exactly
 #     what rulePolicies.processAllowed exemptions do in a real deployment
+#   - SYSCALL records with the node-scoped sctp-socket key
+#     (sbob-sctp-socket, M10): the socket open is executed by the worker
+#     (uid 101) — a tighter attribution than the uid-0 signature class —
+#     but the autoloaded-modprobe leg of the same behavior is uid 0, so the
+#     class accepts both uids
 #   - the EXECVE / PATH / SOCKADDR records belonging to a selected SYSCALL
 #     event (auditd writes an event's records contiguously, SYSCALL first,
 #     so a single print flag replaces id bookkeeping)
@@ -64,6 +69,7 @@ cap() { # $1=t0 $2=t1 -> selected records on stdout
       if (tsv >= t0 + 0 && tsv <= t1 + 0) {
         if (/key="sbob-exec-nginx-worker"/ || /key="sbob-open-nginx-worker"/ || /key="sbob-connect-nginx-worker"/) printing = 1
         else if ((/key="sbob-memfd"/ || /key="sbob-module-load"/ || /key="sbob-namespace-change"/ || /key="sbob-process-tracing"/) && uid == "0") printing = 1
+        else if (/key="sbob-sctp-socket"/ && (uid == "0" || uid == "101")) printing = 1
       }
       if (printing) print
       next

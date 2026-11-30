@@ -1,0 +1,16 @@
+# Sctp already-loaded corpus (M10, issue #24): the NGINX2Root chain's SCTP
+# leg on a host where the sctp kernel module is ALREADY LOADED. No modprobe
+# happens, so the module-load signature (100460, uid-0 init_module) has NO
+# event to observe — this was scenario D's committed expected-silent blind
+# spot in M9. The SCTP socket open itself remains observable: the arg-filtered
+# audit line -S socket -F a0=2 -F a2=132 tags socket(AF_INET, *,
+# IPPROTO_SCTP) with the node-scoped key sbob-sctp-socket -> 100465 fires.
+#
+#   socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP) -> 100465 (sctp-socket
+#        signature; uid 101 = the nginx worker, the RCE'd process)
+#   100460 must stay SILENT (no init_module record — the module is loaded)
+#
+# Record shape mirrors telemetry/nginx-drift.audit event 2004 (the recorded
+# live socket record); serials renumbered for a standalone corpus file.
+
+type=SYSCALL msg=audit(1699999994.100:3001): arch=c000003e syscall=41 success=yes exit=4 items=0 ppid=3002 pid=3005 auid=4294967295 uid=101 gid=101 euid=101 suid=101 fsuid=101 egid=101 sgid=101 fsgid=101 tty=(none) ses=4294967295 comm="python3" exe="/usr/bin/python3" subj=unconfined key="sbob-sctp-socket"

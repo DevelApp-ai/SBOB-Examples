@@ -15,12 +15,16 @@ name: nginx-detection
 #      containerized worker node-side; the node-scoped module-load key can)
 #   5. corpus gates through the pinned wazuh-manager 4.14.6:
 #      benign silent; worker drift fires 100411/100421/100431 + sensitive
-#      overlay 100401 + host module-load 100460; sustained children
-#      100412/100422/100432 via the session replay; host escape fires
-#      100511/100521/100501 (+ sustained 100512/100522)
-#   6. live gates: benign silent; drift window fires 100460 iff the sctp
-#      module actually autoloaded on this runner — otherwise the
-#      sctp-already-loaded variant is recorded as the expected-silent finding
+#      overlay 100401 + host module-load 100460 + sctp-socket 100465;
+#      sustained children 100412/100422/100432 via the session replay; host
+#      escape fires 100511/100521/100501 (+ sustained 100512/100522); the
+#      sctp already-loaded corpus (M10) fires 100465 with 100460 silent
+#   6. live gates: benign silent; drift window fires 100465 always and
+#      100460 iff the sctp module actually autoloaded on this runner —
+#      M10 then FORCES the already-loaded state (modprobe is idempotent),
+#      captures a second window and proves 100465 fires there with 100460
+#      silent: the former expected-silent blind spot is now deterministic
+#      cover, not runner luck (issue #24)
 
 on:
   push:
@@ -40,7 +44,7 @@ permissions:
 
 env:
   SBOB_REPO: DevelApp-ai/Software-Bill-of-Behavior
-  SBOB_PIN: 4bf2eb1d2413de388c10a0c7de38026e07e46fd7
+  SBOB_PIN: d9604a7372aa3cac97283838a7181daa5a0c0226  # M10 repin: sctp-socket signature (6,5) landed (SBoB PR #48)
   SBOB_REGISTRY: sbobs/registry.yaml
   WAZUH_IMAGE: wazuh/wazuh-manager:4.14.6
   WAZUH_CONTAINER: sbob-wazuh-manager-nginx
@@ -138,6 +142,12 @@ jobs:
       - name: Run the benign + post-RCE flows and capture the windows
         run: |
           set -o pipefail
+          # M10: record the runner's sctp module state BEFORE the drift
+          # window — determines whether the module-load signature (100460)
+          # has an event to observe in the first live window
+          if grep -q '^sctp ' /proc/modules; then ST=already-loaded; else ST=fresh; fi
+          echo "runner sctp state before the drift window: $ST" | tee sctp-state.log
+          echo "SCTP_STATE=$ST" >> "$GITHUB_ENV"
           rc=0
           docker exec -e AUDIT_LOG=/host-audit/audit.log "$WORKLOAD_CONTAINER" \
             bash /opt/harness/run-behaviors.sh 2>&1 | tee workload-run.log || rc=$?
@@ -162,6 +172,36 @@ jobs:
           sleep 2
           sudo grep -E 'exe="/bin/sh"' /var/log/audit/audit.log | tail -3 || true
 
+      - name: "Force the sctp already-loaded state and capture the second window (M10, deterministic)"
+        run: |
+          set -o pipefail
+          # the M9 blind spot was runner luck: 100460 could not fire when the
+          # runner kernel already had sctp. M10 forces the already-loaded state
+          # (modprobe is idempotent; a built-in sctp kernel is already-loaded
+          # too) and proves the sctp-socket signature (100465) covers it.
+          sudo modprobe sctp 2>/dev/null || true
+          if grep -q '^sctp ' /proc/modules; then
+            echo "sctp module loaded (forced) — already-loaded state holds" | tee -a sctp-state.log
+          else
+            echo "sctp not in /proc/modules after modprobe (built-in or unavailable) — already-loaded state holds" | tee -a sctp-state.log
+          fi
+          P0=$(date +%s.%N)
+          docker exec "$WORKLOAD_CONTAINER" \
+            setpriv --reuid 101 --regid 101 --clear-groups \
+            python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_STREAM, 132); print("[preloaded] sctp socket fd:", s.fileno()); s.close()' 2>&1 | tee preload-probe.log
+          P1=$(date +%s.%N)
+          sleep 10   # let auditd flush before the capture pass
+          docker exec -e AUDIT_LOG=/host-audit/audit.log "$WORKLOAD_CONTAINER" \
+            bash /opt/harness/capture-window.sh /host-audit/audit.log "$P0" "$P1" /tmp/pre-benign.audit "$P0" "$P1" /opt/telemetry/preloaded.audit 2>&1 | tee preload-capture.log
+          docker cp "$WORKLOAD_CONTAINER:/opt/telemetry/preloaded.audit" telemetry-run/preloaded.audit
+          test -s telemetry-run/preloaded.audit || { echo "FAIL: preloaded window empty"; exit 1; }
+          grep -q 'key="sbob-sctp-socket"' telemetry-run/preloaded.audit \
+            || { echo "FAIL: no sctp-socket record in the preloaded window (the socket open must trip 100465's audit line)"; exit 1; }
+          if grep -q 'key="sbob-module-load"' telemetry-run/preloaded.audit; then
+            echo "FAIL: module-load record inside the preloaded window — the state was not already-loaded (window bounds leak?)"; exit 1
+          fi
+          echo "PASS: preloaded window carries the sctp-socket signature and is module-load silent"
+
       - name: "Capture parity + safety check"
         run: |
           set -o pipefail
@@ -180,15 +220,21 @@ jobs:
             docker-build.log
             workload-run.log
             escape-sim.log
+            preload-probe.log
+            preload-capture.log
+            sctp-state.log
             parity-check.log
             telemetry-run/benign.audit
             telemetry-run/drift.audit
             telemetry-run/audit-tail.log
+            telemetry-run/preloaded.audit
             corpus-benign-gate.log
             corpus-drift-gate.log
+            corpus-preloaded-gate.log
             corpus-escape-gate.log
             live-benign-gate.log
             live-drift-gate.log
+            live-preloaded-gate.log
 
       # ---- detection stack: both bundles in one pinned wazuh-manager ----
 
@@ -275,10 +321,22 @@ jobs:
             --api "$WAZUH_API" \
             --file scenarios/nginx2root/telemetry/nginx-drift.audit \
             --mode drift \
-            --expect 100411,100421,100431,100401,100460 \
+            --expect 100411,100421,100431,100401,100460,100465 \
             --expect-absent 100402,100461,100462,100463 \
             --expect-sustained 100412,100422,100432 \
             --repeats 8 2>&1 | tee corpus-drift-gate.log
+
+      - name: "Corpus gate — sctp already-loaded variant: 100465 fires, 100460 silent (M10)"
+        run: |
+          set -o pipefail
+          SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
+            node scenarios/nginx2root/harness/logtest-replay.ts \
+              --api "$WAZUH_API" \
+              --file scenarios/nginx2root/telemetry/nginx-sctp-preloaded.audit \
+              --mode drift \
+              --expect 100465 \
+              --expect-absent 100460,100411,100421,100431 \
+              --repeats 8 2>&1 | tee corpus-preloaded-gate.log
 
       - name: "Live gate — benign telemetry silent (zero alerts)"
         run: |
@@ -288,24 +346,38 @@ jobs:
             --api "$WAZUH_API" \
             --file telemetry-run/benign.audit --mode benign --repeats 8 2>&1 | tee live-benign-gate.log
 
-      - name: "Live gate — drift window: 100460 fires iff sctp autoloaded; else sctp-already-loaded expected-silent finding"
+      - name: "Live gate — drift window: 100465 always; 100460 iff sctp autoloaded (SCTP_STATE branch)"
         run: |
           set -o pipefail
           if grep -q 'key="sbob-module-load"' telemetry-run/drift.audit; then
-            echo "sctp module autoloaded on this runner — live module-load signature expected"
+            echo "fresh-host variant (SCTP_STATE=$SCTP_STATE): sctp autoloaded — module-load AND sctp-socket signatures expected"
             SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
               node scenarios/nginx2root/harness/logtest-replay.ts \
               --api "$WAZUH_API" \
               --file telemetry-run/drift.audit --mode drift \
-              --expect 100460 --expect-absent 100411,100421,100431 \
+              --expect 100460,100465 --expect-absent 100411,100421,100431 \
               --repeats 8 2>&1 | tee live-drift-gate.log
           else
-            echo "FINDING (expected-silent variant): no sbob-module-load record in the live window — sctp already loaded (or unavailable) on this runner kernel; no module-load event exists to fire 100460. Recorded in docs/nginx2root/detection-evidence.md."
+            echo "already-loaded variant (SCTP_STATE=$SCTP_STATE): no sbob-module-load record in the live window — sctp already loaded (or built-in) on this runner kernel; no module-load event exists to fire 100460, and the M10 sctp-socket signature fires instead (the forced-state window below proves the deterministic cover)"
             SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
               node scenarios/nginx2root/harness/logtest-replay.ts \
               --api "$WAZUH_API" \
-              --file telemetry-run/drift.audit --mode benign --repeats 8 2>&1 | tee live-drift-gate.log
+              --file telemetry-run/drift.audit --mode drift \
+              --expect 100465 --expect-absent 100460,100411,100421,100431 \
+              --repeats 8 2>&1 | tee live-drift-gate.log
           fi
+
+      - name: "Live gate — forced already-loaded window: 100465 fires, 100460 silent (M10)"
+        run: |
+          set -o pipefail
+          SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
+            node scenarios/nginx2root/harness/logtest-replay.ts \
+              --api "$WAZUH_API" \
+              --file telemetry-run/preloaded.audit \
+              --mode drift \
+              --expect 100465 \
+              --expect-absent 100460,100411,100421,100431 \
+              --repeats 8 2>&1 | tee live-preloaded-gate.log
 
       # The opens base rules match on record type, not key, so with both bundles
       # installed the lowest-slot open rule (100421) shadows the host one
@@ -338,6 +410,7 @@ jobs:
             --file scenarios/nginx2root/telemetry/host-escape.audit \
             --mode drift \
             --expect 100511,100521,100501 \
+            --expect-absent 100565 \
             --expect-sustained 100512,100522 \
             --repeats 8 2>&1 | tee corpus-escape-gate.log
 
@@ -348,7 +421,7 @@ jobs:
             echo "## nginx-detection verdict (scenario D M9)"
             echo "| gate | verdict |"
             echo "|---|---|---|"
-            for f in transpile-nginx.log transpile-host.log workload-run.log escape-sim.log parity-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log; do
+            for f in transpile-nginx.log transpile-host.log workload-run.log escape-sim.log preload-probe.log preload-capture.log sctp-state.log parity-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-preloaded-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-preloaded-gate.log; do
               if [ ! -f "$f" ]; then v="(not reached)";
               elif grep -qE "^FAIL:|^ERROR:" "$f"; then v="**FAIL** (see $f)";
               else v="PASS (see $f)"; fi
@@ -369,7 +442,7 @@ jobs:
             sudo auditctl -l 2>&1 || true
             sudo grep -E 'key="sbob-' /var/log/audit/audit.log 2>/dev/null | tail -10 || true
             docker exec "$WAZUH_CONTAINER" sh -c 'tail -40 /var/ossec/logs/ossec.log' 2>&1 || true
-            for f in workload-run.log parity-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log; do
+            for f in workload-run.log preload-probe.log preload-capture.log parity-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-preloaded-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-preloaded-gate.log; do
               if [ -f "$f" ]; then echo "### $f (tail 40)"; tail -40 "$f"; fi
             done
             echo '```'

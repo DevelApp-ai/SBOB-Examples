@@ -8,10 +8,16 @@
 #   open /etc/passwd                        -> 100421 (SBoB drift: file open ...)
 #   open /etc/shadow                        -> 100421 + 100401 (sensitive-file overlay, level 12)
 #        recon reads outside the declared read paths
+#   socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP) -> 100465 (sctp-socket
+#        signature, node-scoped key sbob-sctp-socket emitted by the
+#        arg-filtered audit line -S socket -F a0=2 -F a2=132; fires in BOTH
+#        sctp module states — the M10 addition that closes the already-loaded
+#        blind spot; observed as the worker uid 101 node-side)
 #   init_module (sctp autoload via first SCTP socket) -> 100460 (host-scope
 #        module-load signature, node-scoped key sbob-module-load, uid=0
 #        modprobe; the LPE work itself is inside the kernel — invisible to
-#        userspace audit, recorded finding)
+#        userspace audit, recorded finding; SILENT once the sctp module is
+#        already loaded — that variant is 100465's job)
 #   connect 127.0.0.1:4446 (C2 stand-in)    -> 100431 (SBoB drift: connect ...)
 #        egress[] declares only 10.96.100.40:8080
 
@@ -24,10 +30,16 @@ type=PATH msg=audit(1699999991.200:2002): item=0 name="/etc/passwd" inode=1301 d
 type=SYSCALL msg=audit(1699999991.300:2003): arch=c000003e syscall=257 success=yes exit=7 items=1 ppid=3001 pid=3002 auid=4294967295 uid=101 gid=101 euid=101 suid=101 fsuid=101 egid=101 sgid=101 fsgid=101 tty=(none) ses=4294967295 comm="sh" exe="/bin/sh" subj=unconfined key="sbob-open-nginx-worker"
 type=PATH msg=audit(1699999991.300:2003): item=0 name="/etc/shadow" inode=1302 dev=fd:01 mode=0100000 ouid=0 ogid=0 rdev=00:00 nametype=NORMAL cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0
 
+# node-scoped signature: the SCTP socket open itself. The arg-filtered
+# audit line tags socket(AF_INET, *, IPPROTO_SCTP) with sbob-sctp-socket
+# regardless of module state -> 100465 (M10). The worker opens it as uid 101;
+# the autoload it triggers (fresh-host variant) is the uid-0 modprobe below.
+type=SYSCALL msg=audit(1699999992.350:2004): arch=c000003e syscall=41 success=yes exit=4 items=0 ppid=3002 pid=3003 auid=4294967295 uid=101 gid=101 euid=101 suid=101 fsuid=101 egid=101 sgid=101 fsgid=101 tty=(none) ses=4294967295 comm="python3" exe="/usr/bin/python3" subj=unconfined key="sbob-sctp-socket"
+
 # host-scope signature: the first SCTP socket open triggers
 # request_module("net-pf-2-proto-132") -> modprobe init_module as uid 0.
 # Node-scoped key sbob-module-load fires by default -> 100460.
-type=SYSCALL msg=audit(1699999992.400:2004): arch=c000003e syscall=175 success=yes exit=0 items=0 ppid=1 pid=4001 auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="modprobe" exe="/usr/bin/kmod" subj=unconfined key="sbob-module-load"
+type=SYSCALL msg=audit(1699999992.400:2005): arch=c000003e syscall=175 success=yes exit=0 items=0 ppid=1 pid=4001 auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="modprobe" exe="/usr/bin/kmod" subj=unconfined key="sbob-module-load"
 
-type=SYSCALL msg=audit(1699999993.500:2005): arch=c000003e syscall=42 success=yes exit=0 items=1 ppid=3002 pid=3003 auid=4294967295 uid=101 gid=101 euid=101 suid=101 fsuid=101 egid=101 sgid=101 fsgid=101 tty=(none) ses=4294967295 comm="python3" exe="/usr/bin/python3" subj=unconfined key="sbob-connect-nginx-worker"
-type=SOCKADDR msg=audit(1699999993.500:2005): saddr=0200115E7F000001
+type=SYSCALL msg=audit(1699999993.500:2006): arch=c000003e syscall=42 success=yes exit=0 items=1 ppid=3002 pid=3004 auid=4294967295 uid=101 gid=101 euid=101 suid=101 fsuid=101 egid=101 sgid=101 fsgid=101 tty=(none) ses=4294967295 comm="python3" exe="/usr/bin/python3" subj=unconfined key="sbob-connect-nginx-worker"
+type=SOCKADDR msg=audit(1699999993.500:2006): saddr=0200115E7F000001

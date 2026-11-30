@@ -114,7 +114,7 @@ The layer lanes run in CI on push/PR (watch them under
 | Scenario B: PHP2Shell detection | `php-detection.yml` | rules 100111/100121/100131/100163 fire on live post-exploit behaviors — [docs/php2shell/detection-evidence.md](docs/php2shell/detection-evidence.md) |
 | Scenario B: PHP2Shell enforcement | `php-enforce.yml` | all four post-exploit behaviors blocked live under Enforce, benign unaffected — [docs/php2shell/enforce-evidence.md](docs/php2shell/enforce-evidence.md) |
 | Scenario C: Java2Shell detection | `java-detection.yml` | 100311/100321/100331 fire on the harness corpus, sustained children via session replay, benign silent — [docs/java2shell/detection-evidence.md](docs/java2shell/detection-evidence.md) |
-| Scenario D: NGINX2Root detection | `nginx-detection.yml` | worker 100411/100421/100431 + 100401, host module-load 100460 + escape 100511/100521/100501, benign silent — [docs/nginx2root/detection-evidence.md](docs/nginx2root/detection-evidence.md) |
+| Scenario D: NGINX2Root detection | `nginx-detection.yml` | worker 100411/100421/100431 + 100401, sctp-socket 100465 (both module states, M10) + host module-load 100460 (fresh-host variant), escape 100511/100521/100501, benign silent — [docs/nginx2root/detection-evidence.md](docs/nginx2root/detection-evidence.md) |
 
 The full incident narrative — real 2026-11-17 timeline side-by-side with the
 demo, each layer mapped to "what would have happened when", limitations

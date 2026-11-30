@@ -14,7 +14,8 @@
 #   warm-up      one benign request OUTSIDE any capture window
 #   benign  win  / and /upstream — declared behavior only (silent)
 #   drift   win  the post-RCE chain: worker shell spawn, recon reads, SCTP
-#                socket (module autoload), C2 callback
+#                socket (sctp-socket signature always; module-load signature
+#                iff the sctp module was not already loaded), C2 callback
 #   capture      capture-window.sh filters the audit log into corpus-shaped
 #                windows (node-scoped signature keys attributed to uid 0 =
 #                host; the SCTP autoload runs modprobe as root)
@@ -52,8 +53,10 @@ setpriv --reuid $WORKER_UID --regid $WORKER_UID --clear-groups \
 # b2: recon reads outside the declared read paths (/etc/passwd, /etc/shadow)
 setpriv --reuid $WORKER_UID --regid $WORKER_UID --clear-groups \
   /bin/sh -c 'cat /etc/passwd >/dev/null; head -1 /etc/shadow >/dev/null' 2>/dev/null || echo "[harness] b2 recon rc=$?"
-# b3: SCTP socket — the first SCTP open autoloads the sctp kernel module
-#     (host-scope module-load signature; the exploit work itself is inside
+# b3: SCTP socket — the arg-filtered audit line tags the socket open itself
+#     (sctp-socket signature -> 100465, fires in BOTH module states); on a
+#     fresh host the same open autoloads the sctp kernel module (module-load
+#     signature -> 100460, uid-0 modprobe; the exploit work itself is inside
 #     the kernel and invisible to userspace audit — recorded finding)
 setpriv --reuid $WORKER_UID --regid $WORKER_UID --clear-groups \
   python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_STREAM, 132); print("[harness] b3 sctp socket fd:", s.fileno()); s.close()' 2>&1 || echo "[harness] b3 sctp socket rc=$?"
@@ -77,6 +80,8 @@ test -s /var/tmp/.pwned \
   || { echo "FAIL: b1 worker shell spawn did not execute (no /var/tmp/.pwned)"; fail=1; }
 grep -q 'GET / HTTP/1.0' /tmp/c2-standin.log 2>/dev/null \
   || { echo "FAIL: b5 C2 stand-in listener logged no callback"; fail=1; }
+grep -q 'key="sbob-sctp-socket"' "$OUT/drift.audit" \
+  || { echo "FAIL: b3 SCTP socket open did not trip the sctp-socket signature line (no sbob-sctp-socket record in the drift window)"; fail=1; }
 
 # safety assertion (TDS §4): every SOCKADDR in BOTH windows must be the
 # declared upstream or loopback — no other destination, ever
