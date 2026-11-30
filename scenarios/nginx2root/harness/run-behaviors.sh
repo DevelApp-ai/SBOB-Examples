@@ -27,6 +27,8 @@ set -euo pipefail
 AUDIT_LOG="${AUDIT_LOG:-/var/log/audit/audit.log}"
 OUT="${TELEMETRY_OUT:-/opt/telemetry}"
 mkdir -p "$OUT"
+SUFFIX="${WINDOW_SUFFIX:-}"   # M10 (issue #24): the already-loaded variant re-runs this
+                             # harness with WINDOW_SUFFIX=-preloaded for second windows
 
 WORKER_UID=101   # the nginx worker user in the official image
 
@@ -45,6 +47,7 @@ B1=$(date +%s.%N)
 printf '%s\n' "$BENIGN_RESP" | head -4
 
 echo "[harness] drift window (post-RCE chain, executed as worker uid $WORKER_UID)"
+echo "[harness] sctp module entries visible from the container: $(grep -c '^sctp ' /proc/modules 2>/dev/null || echo '?')"
 D0=$(date +%s.%N)
 # b1: worker shell spawn — what the RCE'd worker does first
 setpriv --reuid $WORKER_UID --regid $WORKER_UID --clear-groups \
@@ -66,7 +69,7 @@ sleep 10   # let auditd flush the window tail before reading the log back
 
 echo "[harness] audit log view: $(wc -l < "$AUDIT_LOG") lines"
 echo "[harness] drift window bounds: [$D0, $D1] (benign: [$B0, $B1])"
-bash /opt/harness/capture-window.sh "$AUDIT_LOG" "$B0" "$B1" "$OUT/benign.audit" "$D0" "$D1" "$OUT/drift.audit"
+bash /opt/harness/capture-window.sh "$AUDIT_LOG" "$B0" "$B1" "$OUT/benign$SUFFIX.audit" "$D0" "$D1" "$OUT/drift$SUFFIX.audit"
 
 echo "[harness] --- side effects (behaviors really executed) ---"
 ls -la /var/tmp/.pwned 2>&1 || true
@@ -80,28 +83,28 @@ grep -q 'GET / HTTP/1.0' /tmp/c2-standin.log 2>/dev/null \
 
 # safety assertion (TDS §4): every SOCKADDR in BOTH windows must be the
 # declared upstream or loopback — no other destination, ever
-for f in "$OUT/benign.audit" "$OUT/drift.audit"; do
+for f in "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit"; do
   bad=$(grep -o 'saddr=[0-9A-F]*' "$f" | grep -v -E 'saddr=02001F900A606428|saddr=0200115E7F000001' || true)
   [ -n "$bad" ] && { echo "FAIL: non-stand-in socket address in $f: $bad"; fail=1; }
 done
 
 # benign purity
 sig_drift_re='exe="/bin/sh"|/etc/passwd|/etc/shadow|/var/tmp/|saddr=0200115E7F000001'
-if grep -Eq "$sig_drift_re" "$OUT/benign.audit"; then
-  echo "FAIL: benign window contains drift signatures:"; grep -E "$sig_drift_re" "$OUT/benign.audit"; fail=1
+if grep -Eq "$sig_drift_re" "$OUT/benign$SUFFIX.audit"; then
+  echo "FAIL: benign window contains drift signatures:"; grep -E "$sig_drift_re" "$OUT/benign$SUFFIX.audit"; fail=1
 fi
-if [ -s "$OUT/benign.audit" ]; then
-  grep -q 'saddr=02001F900A606428' "$OUT/benign.audit" \
+if [ -s "$OUT/benign$SUFFIX.audit" ]; then
+  grep -q 'saddr=02001F900A606428' "$OUT/benign$SUFFIX.audit" \
     || { echo "FAIL: benign window has records but no declared upstream connect 10.96.100.40:8080"; fail=1; }
 else
   echo "[harness] benign window empty (expected node-side shape — scenario-D delta-7 analog, drift-free by construction)"
 fi
 
 if [ "$fail" -ne 0 ]; then
-  echo "[harness] benign window:"; cat "$OUT/benign.audit"
-  echo "[harness] drift window:"; cat "$OUT/drift.audit"
+  echo "[harness] benign window:"; cat "$OUT/benign$SUFFIX.audit"
+  echo "[harness] drift window:"; cat "$OUT/drift$SUFFIX.audit"
   echo "FAIL: capture pre-checks failed"; exit 1
 fi
-echo "[harness] benign window:"; cat "$OUT/benign.audit"
-echo "[harness] drift window:"; cat "$OUT/drift.audit"
+echo "[harness] benign window:"; cat "$OUT/benign$SUFFIX.audit"
+echo "[harness] drift window:"; cat "$OUT/drift$SUFFIX.audit"
 echo "PASS: capture pre-checks (b1/b5 side effects present, benign drift-free, loopback-only)"
