@@ -50,9 +50,13 @@ declared upstream or loopback (parity checker + TDS §4).
 
 1. **The kernel LPE is invisible to userspace audit.** Only the module-load
    *event* is observable. On hosts where the sctp module is already loaded
-   there is no event at all — the lane records that variant as
-   expected-silent when the runner kernel already has sctp (live gate falls
-   back to the zero-alert assertion and the finding is logged).
+   there is no event at all — since M10 the lane exercises that variant
+   DETERMINISTICALLY (modprobe -r sctp normalizes the first window to the
+   fresh-host variant; modprobe sctp precedes a second drift window that
+   must stay silent for 100460 and replay alert-free). The gap itself is
+   upstream, not a lane limitation: the SCTP socket *creation* is observable
+   in both module states and needs a restricted-socket signature policy
+   (DevelApp-ai/Software-Bill-of-Behavior#49, tracked here as issue #24).
 2. **delta-7 analog:** exe-scoped audit keys cannot tag the containerized
    nginx worker observed node-side (overlay2 paths), so worker-scope rules
    are proven on the recorded corpus while the behaviors are proven live by
