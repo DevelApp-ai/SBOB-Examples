@@ -57,12 +57,19 @@ declared upstream or loopback (parity checker + TDS §4).
    upstream, not a lane limitation: the SCTP socket *creation* is observable
    in both module states and needs a restricted-socket signature policy
    (DevelApp-ai/Software-Bill-of-Behavior#49, tracked here as issue #24).
-2. **delta-7 analog:** exe-scoped audit keys cannot tag the containerized
-   nginx worker observed node-side (overlay2 paths), so worker-scope rules
-   are proven on the recorded corpus while the behaviors are proven live by
-   side effects (`.pwned`, the C2 stand-in's logged callback). The host-scope
-   escape rules are proven on the host-escape corpus; the live node record of
-   the escape-sim root shell is captured but not exe-tagged (same boundary).
+2. **delta-7 analog — observed since M11:** exe-scoped audit keys cannot
+   tag the containerized nginx worker observed node-side (overlay2 paths), so
+   worker-scope RULES are still proven on the recorded corpus. But since M11
+   the live behaviors are no longer proven only by side effects: a lane-side
+   container-attribution observer rule (key `sbob-container-nginx-worker`,
+   worker uid 101) keys the shell exec, the recon opens and the C2 connect as
+   node-side events — kernel audit container-ID when the runner kernel
+   supports it, uid-scope fallback otherwise — asserted by check_attribution.py
+   on both live drift windows. Honest residuals: the observer is lane-side,
+   not transpiler-generated; wazuh's shipped audit decoder does not consume
+   the container-ID field (upstream integration tracked in issue #25); the
+   escape-sim root shell record stays unexe-tagged (host side). The recorded
+   corpus remains the primary proof for the worker-scope rules.
 3. **DNS-blind egress** (TDS §9.3) applies as in the other scenarios; the
    fixture uses numeric literals, so no resolver leg exists here.
 

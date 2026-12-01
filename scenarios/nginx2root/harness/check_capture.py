@@ -45,6 +45,7 @@ WORKLOAD_KEYS = (
     "sbob-exec-nginx-worker",
     "sbob-open-nginx-worker",
     "sbob-connect-nginx-worker",
+    "sbob-container-nginx-worker",   # M11 (issue #25): container-attribution observer key
 )
 SIGNATURE_KEYS = (
     "sbob-memfd",

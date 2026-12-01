@@ -21,6 +21,11 @@
 #   - the EXECVE / PATH / SOCKADDR records belonging to a selected SYSCALL
 #     event (auditd writes an event's records contiguously, SYSCALL first,
 #     so a single print flag replaces id bookkeeping)
+# M11 (issue #25): records keyed sbob-container-nginx-worker (container-
+# attribution observer rule added lane-side: kernel audit container-ID when
+# the kernel supports it, uid-101 fallback otherwise) are selected when the
+# subject uid is the nginx worker (101) — the key plus uid is the container
+# attribution for the delta-7-analog legs.
 # CWD / PROCTITLE records are dropped: they are not part of the sbob decoder
 # chain (no rule consumes them), and the recorded corpus carries the same
 # four record types.
@@ -63,6 +68,7 @@ cap() { # $1=t0 $2=t1 -> selected records on stdout
       }
       if (tsv >= t0 + 0 && tsv <= t1 + 0) {
         if (/key="sbob-exec-nginx-worker"/ || /key="sbob-open-nginx-worker"/ || /key="sbob-connect-nginx-worker"/) printing = 1
+        else if (/key="sbob-container-nginx-worker"/ && uid == "101") printing = 1   # M11: container-attribution observer (issue #25)
         else if ((/key="sbob-memfd"/ || /key="sbob-module-load"/ || /key="sbob-namespace-change"/ || /key="sbob-process-tracing"/) && uid == "0") printing = 1
       }
       if (printing) print

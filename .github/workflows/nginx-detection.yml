@@ -26,6 +26,11 @@ name: nginx-detection
 #      (fresh host), then modprobe sctp + a second drift window must stay
 #      SILENT for 100460 (no module-load event exists). The socket-creation
 #      rule itself is upstream: DevelApp-ai/Software-Bill-of-Behavior#49
+#   8. M11 (issue #25): a lane-side container-attribution observer rule keys
+#      the worker's live behaviors node-side (sbob-container-nginx-worker;
+#      kernel audit container-ID primary, uid-101 fallback) —
+#      check_attribution.py asserts shell exec + recon opens + C2 connect
+#      are observed as events, not only as side effects
 
 on:
   push:
@@ -140,6 +145,29 @@ jobs:
           echo "sbob-memfd record count: before=$before after=$after"
           [ "${after:-0}" -gt "${before:-0}" ] && echo "OK: node-side sbob emission works" || echo "WARN: probe not logged"
 
+      - name: "Container-attribution observer rules (M11, issue #25)"
+        run: |
+          CPID=$(docker inspect -f '{{.State.Pid}}' "$WORKLOAD_CONTAINER")
+          MODE=none
+          # primary: kernel audit container-ID (if the runner kernel supports it)
+          if sudo sh -c "echo 424242 > /proc/$CPID/audit_containerid" 2>/dev/null \
+             && sudo auditctl -a always,exit -F arch=b64 -S execve,open,openat,connect \
+                  -F containerid=424242 -k sbob-container-nginx-worker 2>/dev/null; then
+            MODE=containerid
+            echo "observer mode: kernel audit container-ID 424242 on container init pid $CPID"
+          elif sudo auditctl -a always,exit -F arch=b64 -S execve,open,openat,connect \
+                  -F uid=101 -k sbob-container-nginx-worker 2>/dev/null \
+               && sudo auditctl -a always,exit -F arch=b32 -S execve,open,openat,connect \
+                  -F uid=101 -k sbob-container-nginx-worker 2>/dev/null; then
+            MODE=uid
+            echo "observer mode: uid-101 fallback (kernel audit container-ID unavailable on this runner)"
+          else
+            echo "FAIL: neither container-ID nor uid-scope observer rule could be installed"
+            exit 1
+          fi
+          echo "$MODE" | tee container-observer-mode.txt
+          sudo auditctl -l | grep -c sbob-container-nginx-worker || { echo "FAIL: observer rule not live"; exit 1; }
+
       - name: "Normalize sctp module state (fresh-host variant, M10)"
         run: |
           if grep -q '^sctp ' /proc/modules; then
@@ -205,6 +233,8 @@ jobs:
             workload-run-preloaded.log
             parity-check-preloaded.log
             live-drift-preloaded-gate.log
+            container-observer-mode.txt
+            attribution-check.log
             telemetry-run/benign-preloaded.audit
             telemetry-run/drift-preloaded.audit
             corpus-benign-gate.log
@@ -367,6 +397,12 @@ jobs:
               --api "$WAZUH_API" \
               --file telemetry-run/drift-preloaded.audit --mode benign --repeats 8 2>&1 | tee live-drift-preloaded-gate.log
 
+      - name: "Live gate — container attribution (M11): worker behaviors observed as events, not side effects"
+        run: |
+          set -o pipefail
+          python3 scenarios/nginx2root/harness/check_attribution.py \
+            telemetry-run/drift.audit telemetry-run/drift-preloaded.audit 2>&1 | tee attribution-check.log
+
       # The opens base rules match on record type, not key, so with both bundles
       # installed the lowest-slot open rule (100421) shadows the host one
       # (100521) — observed on run 44833195857 and recorded as a finding. In
@@ -408,7 +444,7 @@ jobs:
             echo "## nginx-detection verdict (scenario D M9)"
             echo "| gate | verdict |"
             echo "|---|---|---|"
-            for f in transpile-nginx.log transpile-host.log workload-run.log workload-run-preloaded.log escape-sim.log parity-check.log parity-check-preloaded.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log; do
+            for f in transpile-nginx.log transpile-host.log workload-run.log workload-run-preloaded.log escape-sim.log parity-check.log parity-check-preloaded.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log attribution-check.log; do
               if [ ! -f "$f" ]; then v="(not reached)";
               elif grep -qE "^FAIL:|^ERROR:" "$f"; then v="**FAIL** (see $f)";
               else v="PASS (see $f)"; fi
@@ -429,7 +465,7 @@ jobs:
             sudo auditctl -l 2>&1 || true
             sudo grep -E 'key="sbob-' /var/log/audit/audit.log 2>/dev/null | tail -10 || true
             docker exec "$WAZUH_CONTAINER" sh -c 'tail -40 /var/ossec/logs/ossec.log' 2>&1 || true
-            for f in workload-run.log workload-run-preloaded.log parity-check.log parity-check-preloaded.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log; do
+            for f in workload-run.log workload-run-preloaded.log parity-check.log parity-check-preloaded.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log attribution-check.log; do
               if [ -f "$f" ]; then echo "### $f (tail 40)"; tail -40 "$f"; fi
             done
             echo '```'
