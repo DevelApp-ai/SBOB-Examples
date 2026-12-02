@@ -64,7 +64,11 @@ declared upstream or loopback (parity checker + TDS §4).
    container-attribution observer rule (key `sbob-container-nginx-worker`,
    worker uid 101) keys the shell exec, the recon opens and the C2 connect as
    node-side events — kernel audit container-ID when the runner kernel
-   supports it, uid-scope fallback otherwise — asserted by check_attribution.py
+   supports it, uid+loginuid fallback otherwise (uid 101 AND loginuid set:
+   harness-spawned container processes inherit the CI session loginuid, node
+   daemons carry auid 4294967295 and are excluded — the first lane iteration
+   caught node uid-101 noise, an AF_UNIX nscd connect, via the strict safety
+   check and the fallback was tightened) — asserted by check_attribution.py
    on both live drift windows. Honest residuals: the observer is lane-side,
    not transpiler-generated; wazuh's shipped audit decoder does not consume
    the container-ID field (upstream integration tracked in issue #25); the

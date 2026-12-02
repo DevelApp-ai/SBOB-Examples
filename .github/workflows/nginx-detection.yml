@@ -28,7 +28,9 @@ name: nginx-detection
 #      rule itself is upstream: DevelApp-ai/Software-Bill-of-Behavior#49
 #   8. M11 (issue #25): a lane-side container-attribution observer rule keys
 #      the worker's live behaviors node-side (sbob-container-nginx-worker;
-#      kernel audit container-ID primary, uid-101 fallback) —
+#      kernel audit container-ID primary, uid+loginuid fallback: uid=101
+#      and auid!=4294967295, which excludes node daemons — first run
+#      46710402174 caught node uid-101 noise via the strict safety check) —
 #      check_attribution.py asserts shell exec + recon opens + C2 connect
 #      are observed as events, not only as side effects
 
@@ -156,11 +158,11 @@ jobs:
             MODE=containerid
             echo "observer mode: kernel audit container-ID 424242 on container init pid $CPID"
           elif sudo auditctl -a always,exit -F arch=b64 -S execve,open,openat,connect \
-                  -F uid=101 -k sbob-container-nginx-worker 2>/dev/null \
+                  -F uid=101 -F auid!=4294967295 -k sbob-container-nginx-worker 2>/dev/null \
                && sudo auditctl -a always,exit -F arch=b32 -S execve,open,openat,connect \
-                  -F uid=101 -k sbob-container-nginx-worker 2>/dev/null; then
+                  -F uid=101 -F auid!=4294967295 -k sbob-container-nginx-worker 2>/dev/null; then
             MODE=uid
-            echo "observer mode: uid-101 fallback (kernel audit container-ID unavailable on this runner)"
+            echo "observer mode: uid+loginuid fallback (kernel audit container-ID unavailable on this runner) — uid 101 = nginx worker, auid != 4294967295 excludes node daemons (systemd-resolve &c: node-side uid-101 noise observed on run 46710402174 as an AF_UNIX nscd connect)"
           else
             echo "FAIL: neither container-ID nor uid-scope observer rule could be installed"
             exit 1
