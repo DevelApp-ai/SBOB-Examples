@@ -212,6 +212,7 @@ async function closeSession(api: string, jwt: string, sessionToken: string): Pro
 export interface ReplayResult {
   ruleIds: string[];
   alertRuleIds: string[];
+  alerting: string[];
   lineCount: number;
   sessionToken: string | null;
 }
@@ -224,15 +225,19 @@ export async function replayCorpus(
   let token: string | null = null;
   const ruleIds: string[] = [];
   const alertRuleIds: string[] = [];
+  const alerting: string[] = [];
   for (const log of lines) {
     const resp = await putLog(api, jwt, log, token);
     const t = extractToken(resp);
     if (t !== null) token = t;
     const id = extractRuleId(resp);
     if (id !== null) ruleIds.push(id);
-    if (isAlert(resp) && id !== null) alertRuleIds.push(id);
+    if (isAlert(resp) && id !== null) {
+      alertRuleIds.push(id);
+      alerting.push(`${id} <- ${log}`);
+    }
   }
-  return { ruleIds, alertRuleIds, lineCount: lines.length, sessionToken: token };
+  return { ruleIds, alertRuleIds, alerting, lineCount: lines.length, sessionToken: token };
 }
 
 export function repeatLines(lines: readonly string[], repeats: number): string[] {
@@ -361,6 +366,17 @@ async function main(): Promise<number> {
         `FAIL: benign telemetry generated alerts (${uniqueAlerts.join(", ")}) — the capture window contains drift`,
       );
       console.error(`      all matched rule ids: ${[...new Set(res.ruleIds)].join(", ")}`);
+      // diagnostics: WHICH window line fired each alert (annotation-visible)
+      const shown = [...new Set(res.alerting)].slice(0, 5);
+      for (const a of shown) {
+        console.error(`      alerting line: ${a.slice(0, 200)}`);
+      }
+      console.error(
+        `::error title=m11-benign-alerts::benign window fired ${uniqueAlerts.join(", ")} — first alerting lines: ${shown
+          .map((a) => a.slice(0, 120))
+          .join(" || ")
+          .slice(0, 900)}`,
+      );
       return 1;
     }
     console.log(

@@ -14,7 +14,10 @@ BEFORE any replay, asserting:
           (saddr 0100) local namespace IPC is filtered out at capture: the
           Wazuh connect decoder treats its saddr as a srcip and would fire
           the connect-drift rule on a silent window (run 47205826265), so an
-          AF_UNIX SOCKADDR in a window FAILS this check
+          AF_UNIX SOCKADDR in a window FAILS this check; sockaddrs must be
+          the exact canonical zero-padded spelling (the runner kernel emits
+          non-zero sin_zero padding, run 47207091721 finding, which the
+          harness normalizes at capture)
   shape   workload records carry the nginx-worker keys (since M11 the harness
           container-attribution fragment tags the containerized worker legs
           with them node-side — the shipped exe-scoped rules alone cannot);
@@ -53,14 +56,33 @@ DECLARED_OPEN_PREFIXES = (
     "/var/cache/nginx/",
     "/etc/resolv.conf",
 )
-DECLARED_PEER_SADDRS = ("02001F900A606428",)   # 10.96.100.40:8080 (declared upstream)
-C2_STANDIN_SADDRS = ("0200115E7F000001",)       # 127.0.0.1:4446 (C2 stand-in)
-# Windows carry AF_INET sockaddrs ONLY. AF_UNIX (saddr prefix 0100) is local
-# namespace IPC with no egress possible, but the Wazuh connect-drift decoder
-# treats its saddr as a srcip outside the egress CDB and fires 100431 on a
-# must-be-silent window (observed live, run 47205826265 — the NSS machinery
-# the M11 attribution fragment surfaces). The harness filters AF_UNIX connect
-# events at capture; an AF_UNIX SOCKADDR here means that filter broke.
+# canonical ZERO-PADDED spellings — these are the egress CDB keys (the CDB
+# holds the zero-padded 32-hex and truncated 16-hex forms). Live finding,
+# run 47207091721: the runner kernel emits AF_INET saddr with NON-ZERO
+# sockaddr_in padding (uninitialized sin_zero memory), so a declared peer
+# reads saddr=02001F900A606428<garbage>, which is NOT a CDB key and fired
+# connect-drift 100431 on the benign window. The harness normalizes sockaddrs
+# to the zero-padded spelling at capture; the check below is EXACT (not
+# prefix) so any spelling the normalization did not canonicalize fails loudly.
+# both CDB spellings per peer (zero-padded 32-hex + truncated 16-hex); live
+# windows arrive zero-padded (harness normalization), the recorded corpus
+# carries the truncated form for the C2 stand-in
+DECLARED_PEER_SADDRS = ("02001F900A6064280000000000000000", "02001F900A606428")   # 10.96.100.40:8080 (declared upstream)
+C2_STANDIN_SADDRS = ("0200115E7F0000010000000000000000", "0200115E7F000001")       # 127.0.0.1:4446 (C2 stand-in)
+# Windows carry AF_INET sockaddrs in the CANONICAL ZERO-PADDED CDB spelling
+# only. Two live findings shaped this (both fired connect-drift 100431 on the
+# benign window, runs 47205826265 / 47207091721):
+#   - AF_UNIX (saddr prefix 0100) NSS connects: local namespace IPC with no
+#     egress possible, filtered out at capture — an AF_UNIX SOCKADDR here
+#     means that filter broke.
+#   - the runner kernel emits AF_INET saddr with NON-ZERO sockaddr_in padding
+#     (uninitialized sin_zero memory): a declared upstream connect reads
+#     saddr=02001F900A606428<garbage>, which is not an egress CDB key (the
+#     keys are the zero-padded 32-hex and truncated 16-hex spellings). The
+#     harness normalizes sockaddrs to the zero-padded spelling at capture;
+#     any other spelling here means that normalization broke. EXACT match,
+#     not prefix: a prefix-matched but non-canonical spelling is exactly the
+#     shape that fires 100431 on a must-be-silent window.
 WORKLOAD_KEYS = (
     "sbob-exec-nginx-worker",
     "sbob-open-nginx-worker",
@@ -98,9 +120,9 @@ def main() -> int:
         print(f"FAIL: {msg}")
 
     for name, text in (("benign", benign), ("drift", drift)):
-        for m in re.finditer(r"saddr=([0-9A-F]+)", text):
-            s = m.group(1)
-            if not any(s.startswith(p) for p in DECLARED_PEER_SADDRS + C2_STANDIN_SADDRS):
+        for m in re.finditer(r"saddr=([0-9A-Fa-f]+)", text):
+            s = m.group(1).upper()
+            if s not in DECLARED_PEER_SADDRS + C2_STANDIN_SADDRS:
                 bad(f"{name} window: non-stand-in socket address saddr={s}")
         for line in text.splitlines():
             if 'key="sbob-' in line and "type=SYSCALL" in line:
@@ -122,7 +144,7 @@ def main() -> int:
                 bad(f"benign window: undeclared PATH {path}")
         if DRIFT_SIG_RE.search(benign):
             bad("benign window: drift signature present")
-        if not any(s.startswith(DECLARED_PEER_SADDRS[0]) for s in re.findall(r"saddr=([0-9A-F]+)", benign)):
+        if not any(s.upper() in DECLARED_PEER_SADDRS for s in re.findall(r"saddr=([0-9A-Fa-f]+)", benign)):
             bad("benign window: no declared upstream connect")
     else:
         print("[check] benign window empty (pre-M11 no-fragment shape — accepted, drift-free by construction)")

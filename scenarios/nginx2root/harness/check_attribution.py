@@ -276,7 +276,7 @@ def check_window(
         ),
         (
             "b5 C2 connect (loopback stand-in)",
-            lambda e: e.key == WORKLOAD_KEYS[2] and "0200115E7F000001" in e.saddrs,
+            lambda e: e.key == WORKLOAD_KEYS[2] and any(s.startswith("0200115E7F000001") for s in e.saddrs),
             "sbob-connect-nginx-worker with SOCKADDR 127.0.0.1:4446",
         ),
     ]

@@ -82,7 +82,11 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
   other network destination (AF_UNIX local namespace IPC, e.g. the worker
   NSS machinery, cannot leave the container — it is filtered out of the
   captured windows at capture time, because the Wazuh connect-decoder would
-  otherwise fire the connect-drift rule on a silent window, run 47205826265).
+  otherwise fire the connect-drift rule on a silent window, run 47205826265;
+  AF_INET sockaddrs are normalized to the canonical zero-padded spelling at
+  capture, because the runner kernel emits non-zero sin_zero padding bytes,
+  which are not egress CDB keys and fired connect-drift on the declared
+  upstream itself, run 47207091721).
   No actual kernel exploit is run — the LPE phase is
   recorded as a finding, and the escape phase is a benign root-shell *shape*
   (`id`, `head -1 /etc/shadow`) on the disposable CI node.

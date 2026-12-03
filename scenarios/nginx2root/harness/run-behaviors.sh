@@ -122,6 +122,48 @@ filter_af_unix "$OUT/benign$SUFFIX.audit"
 filter_af_unix "$OUT/drift$SUFFIX.audit"
 echo "[harness] AF_UNIX connect events filtered from the windows (local namespace IPC is out of scenario scope)"
 
+# AF_INET saddr spelling normalization (M11, run 47207091721 finding): the
+# runner kernel emits AF_INET SOCKADDR saddr= with the sockaddr_in padding
+# bytes AS EMITTED, and on this runner they are NON-ZERO uninitialized
+# memory, so a declared upstream connect reads saddr=02001F900A606428<garbage>
+# (address and port exact, trailing 8 bytes garbage). The Wazuh egress CDB
+# keys are exact hex spellings (zero-padded 32-hex + truncated 16-hex), so
+# the garbage-padded spelling of a DECLARED peer is not a CDB key and the
+# connect-drift rule (100431) fired on the benign window (run 47207091721,
+# AFTER the AF_UNIX filter above had already removed the nscd legs — two
+# independent causes of the same benign-gate failure, runs 47205826265 and
+# 47207091721). The harness normalizes every AF_INET sockaddr to the
+# canonical zero-padded spelling at capture: address and port are preserved
+# byte-for-byte, only the non-semantic padding is rewritten. The
+# pre-normalization spellings are echoed below as evidence.
+pre_saddrs=$(grep -ho 'saddr=[0-9A-Fa-f]*' "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit" 2>/dev/null | sort -u | tr '\n' ' ' || true)
+echo "[harness] AF_INET saddr spellings pre-normalization: ${pre_saddrs:-none}"
+echo "::notice title=m11-saddr-spellings::AF_INET saddr spellings captured pre-normalization (sin_zero padding finding, run 47207091721): ${pre_saddrs:-none}"
+normalize_saddr() { # $1 = window file
+  # case-robust: the saddr hex is uppercased first (a lowercase spelling
+  # would pass the case-insensitive safety grep but miss the uppercase CDB
+  # keys and fire connect-drift on a silent window), then any AF_INET
+  # sockaddr whose first 16 hex chars are the declared upstream or the C2
+  # stand-in is rewritten to the canonical zero-padded 32-hex spelling.
+  awk '
+    {
+      line = $0
+      out = ""
+      while (match(line, /saddr=[0-9A-Fa-f]+/)) {
+        out = out substr(line, 1, RSTART - 1) "saddr=" toupper(substr(line, RSTART + 6, RLENGTH - 6))
+        line = substr(line, RSTART + RLENGTH)
+      }
+      out = out line
+      if (index(out, "saddr=02001F900A606428")) gsub(/saddr=02001F900A606428[0-9A-F]*/, "saddr=02001F900A6064280000000000000000", out)
+      if (index(out, "saddr=0200115E7F000001")) gsub(/saddr=0200115E7F000001[0-9A-F]*/, "saddr=0200115E7F0000010000000000000000", out)
+      print out
+    }
+  ' "$1" > "$1.norm" && mv "$1.norm" "$1"
+}
+normalize_saddr "$OUT/benign$SUFFIX.audit"
+normalize_saddr "$OUT/drift$SUFFIX.audit"
+echo "[harness] AF_INET sockaddrs normalized to the canonical zero-padded CDB spelling (address and port untouched, padding bytes are non-semantic)"
+
 echo "[harness] --- side effects (behaviors really executed) ---"
 ls -la /var/tmp/.pwned 2>&1 || true
 echo "[harness] C2 stand-in received: $(head -1 /tmp/c2-standin.log 2>/dev/null || echo '(nothing)')"
@@ -158,9 +200,13 @@ grep -q 'key="sbob-connect-nginx-worker"' "$OUT/drift$SUFFIX.audit" 2>/dev/null 
 # the Wazuh connect-decoder treats its saddr as a srcip outside the egress
 # CDB (100431 on a silent window, observed live run 47205826265), so
 # windows carry AF_INET only — an AF_UNIX SOCKADDR here means the capture
-# filter above broke and must fail loudly.
+# filter above broke and must fail loudly. The match is EXACT against the
+# canonical zero-padded spelling: the runner kernel emits non-zero sin_zero
+# padding (run 47207091721 finding), which the normalize step above rewrites;
+# any saddr spelling that survives non-canonical (garbage padding, lowercase
+# hex, truncated form) fails here too.
 for f in "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit"; do
-  bad=$(grep -o 'saddr=[0-9A-F]*' "$f" | grep -v -E 'saddr=02001F900A606428|saddr=0200115E7F000001' || true)
+  bad=$(grep -io 'saddr=[0-9a-f]*' "$f" | grep -vix -e 'saddr=02001F900A6064280000000000000000' -e 'saddr=0200115E7F0000010000000000000000' || true)
   [ -n "$bad" ] && { echo "FAIL: non-stand-in socket address in $f: $bad"; fail=1; }
 done
 

@@ -56,15 +56,31 @@ proven per record by check_attribution.py); the deterministic already-loaded
 window (M10) must stay silent for 100460 and fire 100465 + the worker legs;
 the live escape gate replays the window-scoped euid-tagged escape-sim window
 (100511/100521/100501 + sustained 100512/100522). Safety: every SOCKADDR in every window is the
-declared upstream or loopback (parity checker + TDS §4). AF_UNIX local
-namespace IPC (e.g. the worker-uid NSS connects to /var/run/nscd/socket the
-M11 attribution fragment surfaces, first observed live run 47199515904) is
-FILTERED OUT at capture: the Wazuh connect-decoder treats an AF_UNIX saddr
-as a srcip outside the egress CDB and fired 100431 on the benign window
-(run 47205826265, the first run where the benign live gate executed — in
-M10 its silence was vacuous because the inert exe-scoped fragment tagged
-nothing), so windows carry AF_INET sockaddrs only and the safety loop +
-parity checker fail loudly on any AF_UNIX in a window.
+declared upstream or loopback, in the canonical zero-padded CDB spelling
+(parity checker + TDS §4). Two live findings shaped the window discipline,
+both firing connect-drift 100431 on the benign window:
+- AF_UNIX local namespace IPC (the worker-uid NSS connects to
+  /var/run/nscd/socket the M11 attribution fragment surfaces, first
+  observed live run 47199515904) is FILTERED OUT at capture (run
+  47205826265, the first run where the benign live gate executed — in M10
+  its silence was vacuous because the inert exe-scoped fragment tagged
+  nothing): the Wazuh connect-decoder treats an AF_UNIX saddr as a srcip
+  outside the egress CDB.
+- the runner kernel emits AF_INET SOCKADDR saddr= with NON-ZERO sockaddr_in
+  padding (uninitialized sin_zero memory): a declared upstream connect
+  reads saddr=02001F900A606428<garbage>, which is not an egress CDB key
+  (the keys are the zero-padded 32-hex and truncated 16-hex spellings), so
+  the DECLARED peer itself fired 100431 even with the AF_UNIX legs already
+  filtered (run 47207091721). The harness normalizes every AF_INET sockaddr
+  to the canonical zero-padded spelling at capture — address and port
+  preserved byte-for-byte, only the non-semantic padding rewritten — and
+  the drift b5 fire of 100431 now happens for the right reason (canonical
+  C2 spelling absent from the CDB) rather than incidentally via padding
+  garbage.
+The safety loop and parity checker fail loudly on any AF_UNIX in a window
+and on any non-canonical saddr spelling (exact match, not prefix). The
+sin_zero finding is upstream SBoB material: the exact-spelling egress CDB
+model is fragile against real-kernel padding garbage.
 
 ## Committed findings (honest gaps, not superhero claims)
 
