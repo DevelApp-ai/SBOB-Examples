@@ -9,46 +9,38 @@ Runs on the CI runner (stdlib only) against the two captured telemetry windows
 BEFORE any replay, asserting:
 
   safety  every SOCKADDR in both windows decodes to the declared upstream
-          (10.96.100.40, loopback-local alias) or loopback — no socket in this
-          demo ever leaves the container (TDS 4 hard rule)
-  shape   workload records carry the nginx-worker keys; node-scoped signature
-          keys (module-load etc.) are attributed to uid 0 (host); the
-          sctp-socket signature key is attributed to the WORKER (uid 101) —
-          the workload process itself opens the SCTP socket (M10: observable
-          in BOTH sctp module states)
-  benign  only declared behavior. An EMPTY benign window was the pre-M11
-          node-side shape (scenario-D delta-7 analog, exe-scoped rules
-          cannot tag a containerized worker); since M11 (issue #25) the
-          harness-owned uid-101 attribution fragment keys the live benign
-          worker legs too (declared opens + declared upstream connect), so a
-          live benign window is NON-empty and must still contain only
-          declared behavior
-  drift   live worker legs are keyed node-side (M11): worker shell exec,
-          passwd+shadow recon opens, SCTP socket (M10), C2 connect
-
-M11 attribution (optional flags, both or neither): --pids is the harness
-container-local pid manifest ("bN <local pid>" lines) and --pid-map is the
-harness/nspid-poll.sh output ("GLOBAL LOCAL" NSpid pairs for the container
-cgroup). With them, the checker additionally refuses any worker-keyed record
-whose global pid does not trace back to the container, and requires each
-drift leg to trace back to its manifest pid:
-
-  container  every workload-keyed / worker-signature-keyed uid-101 SYSCALL
-             pid must be a container pid: a map global, or a child of one
-             (short-lived helpers like id/sleep are not individually sampled
-             by the 0.2s poller; SYSCALL ppid linkage closes that gap)
-  legs       at least one exec / sctp / connect keyed record and at least one
-             passwd / shadow PATH event per leg must carry the manifest pid
-             of its behavior (b1/b2/b3/b5) — attributed, not merely
-             container-resident
-  presence   all five drift legs must be attributed in the drift window
-
-Without the flags the checker behaves exactly as before (corpus gates
-unchanged).
+          (10.96.100.40, loopback-local alias) or loopback — no socket in
+          this demo ever leaves the container (TDS 4 hard rule). AF_UNIX
+          (saddr 0100) local namespace IPC is filtered out at capture: the
+          Wazuh connect decoder treats its saddr as a srcip and would fire
+          the connect-drift rule on a silent window (run 47205826265), so an
+          AF_UNIX SOCKADDR in a window FAILS this check; sockaddrs must be
+          the exact canonical zero-padded spelling (the runner kernel emits
+          non-zero sin_zero padding, run 47207091721 finding, which the
+          harness normalizes at capture)
+  shape   workload records carry the nginx-worker keys (since M11 the harness
+          container-attribution fragment tags the containerized worker legs
+          with them node-side — the shipped exe-scoped rules alone cannot);
+          node-scoped signature keys (module-load etc.) are attributed to
+          uid 0 (host); the sctp-socket signature key is attributed to the
+          WORKER (uid 101) — the workload process itself opens the SCTP
+          socket (M10: observable in BOTH sctp module states)
+  benign  only declared behavior. Since M11 the benign window is expected to
+          carry the containerized workers' declared opens + the declared
+          upstream connect (tagged by the attribution fragment, all declared
+          — silence on replay is then NON-vacuous); the pre-M11 EMPTY
+          window remains accepted as the no-fragment shape
+  drift   the worker legs are tagged live by the M11 attribution fragment
+          (uid 101; per-record container attribution is proven separately
+          by check_attribution.py); the SCTP module-load signature key IS
+          node-scoped and may tag live (uid 0, fresh-host state only); the
+          sctp-socket creation key tags live in BOTH module states as the
+          worker (M10) — the module-load already-loaded silent window is
+          closed by the socket-creation signature
 
 Exit 0 = parity OK; exit 1 with diagnostics = fail loudly.
 
-Usage: check_capture.py <benign.audit> <drift.audit> [--pids FILE] [--pid-map FILE]
+Usage: check_capture.py <benign.audit> <drift.audit>
 """
 
 from __future__ import annotations
@@ -64,8 +56,33 @@ DECLARED_OPEN_PREFIXES = (
     "/var/cache/nginx/",
     "/etc/resolv.conf",
 )
-DECLARED_PEER_SADDRS = ("02001F900A606428",)   # 10.96.100.40:8080 (declared upstream)
-C2_STANDIN_SADDRS = ("0200115E7F000001",)      # 127.0.0.1:4446 (C2 stand-in)
+# canonical ZERO-PADDED spellings — these are the egress CDB keys (the CDB
+# holds the zero-padded 32-hex and truncated 16-hex forms). Live finding,
+# run 47207091721: the runner kernel emits AF_INET saddr with NON-ZERO
+# sockaddr_in padding (uninitialized sin_zero memory), so a declared peer
+# reads saddr=02001F900A606428<garbage>, which is NOT a CDB key and fired
+# connect-drift 100431 on the benign window. The harness normalizes sockaddrs
+# to the zero-padded spelling at capture; the check below is EXACT (not
+# prefix) so any spelling the normalization did not canonicalize fails loudly.
+# both CDB spellings per peer (zero-padded 32-hex + truncated 16-hex); live
+# windows arrive zero-padded (harness normalization), the recorded corpus
+# carries the truncated form for the C2 stand-in
+DECLARED_PEER_SADDRS = ("02001F900A6064280000000000000000", "02001F900A606428")   # 10.96.100.40:8080 (declared upstream)
+C2_STANDIN_SADDRS = ("0200115E7F0000010000000000000000", "0200115E7F000001")       # 127.0.0.1:4446 (C2 stand-in)
+# Windows carry AF_INET sockaddrs in the CANONICAL ZERO-PADDED CDB spelling
+# only. Two live findings shaped this (both fired connect-drift 100431 on the
+# benign window, runs 47205826265 / 47207091721):
+#   - AF_UNIX (saddr prefix 0100) NSS connects: local namespace IPC with no
+#     egress possible, filtered out at capture — an AF_UNIX SOCKADDR here
+#     means that filter broke.
+#   - the runner kernel emits AF_INET saddr with NON-ZERO sockaddr_in padding
+#     (uninitialized sin_zero memory): a declared upstream connect reads
+#     saddr=02001F900A606428<garbage>, which is not an egress CDB key (the
+#     keys are the zero-padded 32-hex and truncated 16-hex spellings). The
+#     harness normalizes sockaddrs to the zero-padded spelling at capture;
+#     any other spelling here means that normalization broke. EXACT match,
+#     not prefix: a prefix-matched but non-canonical spelling is exactly the
+#     shape that fires 100431 on a must-be-silent window.
 WORKLOAD_KEYS = (
     "sbob-exec-nginx-worker",
     "sbob-open-nginx-worker",
@@ -87,105 +104,14 @@ WORKER_SIGNATURE_KEYS = (
 WORKER_UID = "101"
 HOST_UID = "0"
 DRIFT_SIG_RE = re.compile(r'exe="/bin/sh"|/etc/passwd|/etc/shadow|/var/tmp/|saddr=0200115E7F000001')
-# SYSCALL lines carry both pid= and ppid=; the lookbehind keeps the pid from
-# being read off the ppid (or any longer field ending in "pid")
-PID_RE = re.compile(r"(?<![a-z])pid=(\d+)")
-PPID_RE = re.compile(r"(?<![a-z])ppid=(\d+)")
-# manifest lines written by run-behaviors.sh: "bN <container-local pid>"
-MANIFEST_LINE_RE = re.compile(r"^b\d+\s+(\d+)\s*$")
-ALL_KEYS = WORKLOAD_KEYS + SIGNATURE_KEYS + WORKER_SIGNATURE_KEYS
-
-
-def parse_argv(argv):
-    pos, pids, pid_map = [], None, None
-    i = 0
-    while i < len(argv):
-        if argv[i] == "--pids" and i + 1 < len(argv):
-            i += 1
-            pids = argv[i]
-        elif argv[i] == "--pid-map" and i + 1 < len(argv):
-            i += 1
-            pid_map = argv[i]
-        else:
-            pos.append(argv[i])
-        i += 1
-    return pos, pids, pid_map
-
-
-def parse_events(text):
-    """Split a window into events. A SYSCALL line starts an event and owns
-    every following line until the next SYSCALL (PATH records carry no pid;
-    they belong to the preceding SYSCALL)."""
-    events = []
-    cur = None
-    for line in text.splitlines():
-        if "type=SYSCALL" in line:
-            cur = {"line": line, "pid": None, "ppid": None, "keys": [], "paths": []}
-            m = PID_RE.search(line)
-            if m:
-                cur["pid"] = m.group(1)
-            m = PPID_RE.search(line)
-            if m:
-                cur["ppid"] = m.group(1)
-            for k in ALL_KEYS:
-                if f'key="{k}"' in line:
-                    cur["keys"].append(k)
-            for mm in re.finditer(r'name="([^"]+)"', line):
-                cur["paths"].append(mm.group(1))
-            events.append(cur)
-        elif cur is not None:
-            for mm in re.finditer(r'name="([^"]+)"', line):
-                cur["paths"].append(mm.group(1))
-    return events
-
-
-def load_pid_map(path):
-    pairs = set()
-    try:
-        with open(path) as fh:
-            for line in fh:
-                parts = line.split()
-                if len(parts) == 2:
-                    pairs.add((parts[0], parts[1]))
-    except OSError as exc:
-        print(f"FAIL: cannot read pid map {path}: {exc}")
-        raise SystemExit(1)
-    return pairs
-
-
-def load_manifest(path):
-    locals_ = set()
-    try:
-        with open(path) as fh:
-            for line in fh:
-                m = MANIFEST_LINE_RE.match(line)
-                if m:
-                    locals_.add(m.group(1))
-    except OSError as exc:
-        print(f"FAIL: cannot read pid manifest {path}: {exc}")
-        raise SystemExit(1)
-    return locals_
-
-
-def container_pids(events, map_globals):
-    """Map globals plus children found via SYSCALL ppid linkage (transient
-    helpers spawned inside the container are too short-lived for the 0.2s
-    poller but their ppid is a sampled container pid)."""
-    pids = set(map_globals)
-    for _ in range(2):
-        for ev in events:
-            if ev["pid"] and ev["ppid"] and ev["ppid"] in pids:
-                pids.add(ev["pid"])
-    return pids
 
 
 def main() -> int:
-    pos, pids_path, pid_map_path = parse_argv(sys.argv[1:])
-    if len(pos) != 2 or (pids_path is None) != (pid_map_path is None):
-        print("usage: check_capture.py <benign.audit> <drift.audit> [--pids FILE] [--pid-map FILE]", file=sys.stderr)
+    if len(sys.argv) != 3:
+        print("usage: check_capture.py <benign.audit> <drift.audit>", file=sys.stderr)
         return 2
-    benign = open(pos[0]).read() if os.path.exists(pos[0]) else ""
-    drift = open(pos[1]).read() if os.path.exists(pos[1]) else ""
+    benign = open(sys.argv[1]).read() if os.path.exists(sys.argv[1]) else ""
+    drift = open(sys.argv[2]).read() if os.path.exists(sys.argv[2]) else ""
     fail = 0
 
     def bad(msg: str) -> None:
@@ -194,13 +120,13 @@ def main() -> int:
         print(f"FAIL: {msg}")
 
     for name, text in (("benign", benign), ("drift", drift)):
-        for m in re.finditer(r"saddr=([0-9A-F]+)", text):
-            s = m.group(1)
-            if not any(s.startswith(p) for p in DECLARED_PEER_SADDRS + C2_STANDIN_SADDRS):
+        for m in re.finditer(r"saddr=([0-9A-Fa-f]+)", text):
+            s = m.group(1).upper()
+            if s not in DECLARED_PEER_SADDRS + C2_STANDIN_SADDRS:
                 bad(f"{name} window: non-stand-in socket address saddr={s}")
         for line in text.splitlines():
             if 'key="sbob-' in line and "type=SYSCALL" in line:
-                if not any(f'key="{k}"' in line for k in ALL_KEYS):
+                if not any(f'key="{k}"' in line for k in WORKLOAD_KEYS + SIGNATURE_KEYS + WORKER_SIGNATURE_KEYS):
                     bad(f"{name} window: unknown sbob key: {line[:160]}")
                 if any(f'key="{k}"' in line for k in WORKLOAD_KEYS) and f"uid={WORKER_UID}" not in line:
                     bad(f"{name} window: workload-keyed SYSCALL not attributed to worker uid {WORKER_UID}: {line[:160]}")
@@ -218,59 +144,15 @@ def main() -> int:
                 bad(f"benign window: undeclared PATH {path}")
         if DRIFT_SIG_RE.search(benign):
             bad("benign window: drift signature present")
-        if not any(s.startswith(DECLARED_PEER_SADDRS[0]) for s in re.findall(r"saddr=([0-9A-F]+)", benign)):
+        if not any(s.upper() in DECLARED_PEER_SADDRS for s in re.findall(r"saddr=([0-9A-Fa-f]+)", benign)):
             bad("benign window: no declared upstream connect")
     else:
-        print("[check] benign window empty (pre-M11 node-side shape, drift-free by construction)")
-
-    attributed = None
-    if pids_path is not None:
-        pairs = load_pid_map(pid_map_path)
-        manifest_locals = load_manifest(pids_path)
-        if not pairs:
-            bad(f"pid map {pid_map_path} is empty — the NSpid poller observed no container processes")
-        if not manifest_locals:
-            bad(f"pid manifest {pids_path} has no bN lines — behaviors did not record their pids")
-        map_globals = {g for g, _ in pairs}
-        attributed = {g for g, loc in pairs if loc in manifest_locals}
-        if not attributed:
-            bad("no manifest pid matches the NSpid map — behaviors were not correlated to the container")
-
-        benign_events = parse_events(benign)
-        drift_events = parse_events(drift)
-        for name, evs in (("benign", benign_events), ("drift", drift_events)):
-            cpids = container_pids(evs, map_globals)
-            for ev in evs:
-                worker_keys = [k for k in ev["keys"] if k in WORKLOAD_KEYS or k in WORKER_SIGNATURE_KEYS]
-                if worker_keys and ev["pid"] and ev["pid"] not in cpids:
-                    bad(f"{name} window: worker-keyed record pid {ev['pid']} does not trace back to the container: {ev['line'][:160]}")
-
-        # drift legs: each must trace back to its manifest behavior pid
-        legs = {}
-        for ev in drift_events:
-            if ev["pid"] in attributed:
-                if "sbob-exec-nginx-worker" in ev["keys"]:
-                    legs["exec (b1)"] = 1
-                if "sbob-sctp-socket" in ev["keys"]:
-                    legs["sctp (b3)"] = 1
-                if "sbob-connect-nginx-worker" in ev["keys"]:
-                    legs["connect (b5)"] = 1
-                if any(p == "/etc/passwd" for p in ev["paths"]):
-                    legs["passwd (b2)"] = 1
-                if any(p == "/etc/shadow" for p in ev["paths"]):
-                    legs["shadow (b2)"] = 1
-        for leg in ("exec (b1)", "passwd (b2)", "shadow (b2)", "sctp (b3)", "connect (b5)"):
-            if leg not in legs:
-                bad(f"drift window: {leg} leg not attributed to its manifest pid (M11)")
+        print("[check] benign window empty (pre-M11 no-fragment shape — accepted, drift-free by construction)")
 
     if fail:
         print("FAIL: capture parity/safety check failed")
         return 1
-    if attributed is not None:
-        print(f"PASS: capture parity + safety + M11 attribution ({len(attributed)} manifest pid(s) correlated; "
-              f"legs attributed: {', '.join(sorted(legs))})")
-    else:
-        print("PASS: capture parity + safety (loopback-only, benign purity, record shape)")
+    print("PASS: capture parity + safety (loopback-only, benign purity, record shape)")
     return 0
 
 

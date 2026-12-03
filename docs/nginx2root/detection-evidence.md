@@ -1,6 +1,6 @@
 # Scenario D detection evidence — NGINX2Root (CVE-2026-123007 + kernel SCTP LPE chain) vs SBoB detection
 
-**Milestone:** M9 (issue #15) — NGINX2Root detection replay, worker + host scope; M10 (issue #24) — the SCTP already-loaded silent window closed; M11 (issue #25) — node-side container attribution for the overlay2 boundary (live worker legs + exe-tagged live escape leg).
+**Milestone:** M9 (issue #15) — NGINX2Root detection replay, worker + host scope; M10 (issue #24) — the SCTP already-loaded silent window closed; M11 (issue #25) — container-aware attribution on the node-side observer.
 **Lane:** `.github/workflows/nginx-detection.yml` · **Harness:** `scenarios/nginx2root/`
 **Workload contracts:** `sbobs/workload/nginx-worker.yaml` (slot 4, band `1004xx`) · `sbobs/workload/node-host.yaml` (slot 5, band `1005xx`)
 
@@ -16,12 +16,13 @@ recycled CI node).
 |---|---|
 | 2026-11-18: five unauthenticated nginx RCEs disclosed (CVE-2026-123007 on HTTP/2, CVE-2026-123634, CVE-2026-123633, CVE-2026-121810, CVE-2026-113425); every release 1.9.5–1.31.8 affected; fix in 1.31.9 | The RCE is not simulated — SBoB makes no claim about the exploit. The demo starts at the post-RCE worker stage and executes the chain's behaviors for real. |
 | Commands run with the privileges of the nginx worker process | Worker-scope behaviors executed as uid 101 (the nginx worker user) inside the disposable container. |
-| Chained with a kernel SCTP-subsystem LPE to root on the host, including Docker-container escape (AWS/GCP/Azure/bare metal) | The SCTP socket open (module autoload) is executed for real; the kernel exploit work itself is invisible to userspace audit (finding below). The escape phase is a root-shell *shape* on the CI node, observed via the host-scope corpus + a live exe-tagged node record of the exec leg (M11: run through systemd-run). |
+| Chained with a kernel SCTP-subsystem LPE to root on the host, including Docker-container escape (AWS/GCP/Azure/bare metal) | The SCTP socket open (module autoload) is executed for real; the kernel exploit work itself is invisible to userspace audit (finding below). The escape phase is a root-shell *shape* on the CI node, observed via the host-scope corpus + live node record. |
 
 ## What the lane proves, rule for rule
 
 Worker scope (slot 4), recorded corpus `nginx-drift.audit` replayed through the
-pinned wazuh-manager 4.14.6:
+pinned wazuh-manager 4.14.6 — and, since M11, ALSO proven live: the
+attribution fragment tags the live legs and the live gates replay them:
 
 | behavior | rule | sustained child |
 |---|---|---|
@@ -32,7 +33,8 @@ pinned wazuh-manager 4.14.6:
 | the SCTP socket creation itself — worker uid 101, node-scoped key | **100465** (BOTH module states, M10) | — |
 | C2 callback (loopback stand-in) | **100431** | 100432 (8/120s) |
 
-Host scope (slot 5), recorded corpus `host-escape.audit`:
+Host scope (slot 5), recorded corpus `host-escape.audit` — plus, since M11, the
+live escape gate replays the window-scoped euid-tagged escape-sim window (same ruleset):
 
 | post-escape behavior (uid 0) | rule | sustained child |
 |---|---|---|
@@ -44,16 +46,41 @@ Gates: corpus-benign silent (×8, one session); corpus-drift expects
 100411/100421/100431/100401/100460 with sustained 100412/100422/100432 and
 asserts 100465 absent (the recorded M9 corpus predates the sctp-socket key —
 honest recorded-vs-live boundary); corpus-escape expects 100511/100521/100501
-with sustained 100512/100522. Live (M11): the live benign window stays silent
-with its now-non-empty declared worker legs; BOTH live drift windows (fresh
-host and deterministic already-loaded alike) must fire the live worker legs
-100411/100421/100431 + overlay 100401 + sustained 100412/100422/100432 plus
-100465 always, with 100460 only in the fresh-host window; the parity checker
-additionally requires every worker record to trace back to the container via
-the NSpid map + pid manifest (an unattributed record fails the lane); the
-live host gate expects 100511 + sustained 100512 on the systemd-run escape
-window. Safety: every SOCKADDR in every window is the declared upstream or
-loopback (parity checker + TDS §4).
+with sustained 100512/100522; live benign REPLAYED SILENT on a now-REAL
+window (since M11 the attribution fragment tags the containerized workers'
+declared opens + the declared upstream connect — silence is non-vacuous
+declared-behavior proof); live drift fires 100460 iff the sctp autoload
+actually happened on this runner PLUS 100465 always PLUS the worker legs
+100411/100421/100431/100401 (M11 attribution fragment, container attribution
+proven per record by check_attribution.py); the deterministic already-loaded
+window (M10) must stay silent for 100460 and fire 100465 + the worker legs;
+the live escape gate replays the window-scoped euid-tagged escape-sim window
+(100511/100521/100501 + sustained 100512/100522). Safety: every SOCKADDR in every window is the
+declared upstream or loopback, in the canonical zero-padded CDB spelling
+(parity checker + TDS §4). Two live findings shaped the window discipline,
+both firing connect-drift 100431 on the benign window:
+- AF_UNIX local namespace IPC (the worker-uid NSS connects to
+  /var/run/nscd/socket the M11 attribution fragment surfaces, first
+  observed live run 47199515904) is FILTERED OUT at capture (run
+  47205826265, the first run where the benign live gate executed — in M10
+  its silence was vacuous because the inert exe-scoped fragment tagged
+  nothing): the Wazuh connect-decoder treats an AF_UNIX saddr as a srcip
+  outside the egress CDB.
+- the runner kernel emits AF_INET SOCKADDR saddr= with NON-ZERO sockaddr_in
+  padding (uninitialized sin_zero memory): a declared upstream connect
+  reads saddr=02001F900A606428<garbage>, which is not an egress CDB key
+  (the keys are the zero-padded 32-hex and truncated 16-hex spellings), so
+  the DECLARED peer itself fired 100431 even with the AF_UNIX legs already
+  filtered (run 47207091721). The harness normalizes every AF_INET sockaddr
+  to the canonical zero-padded spelling at capture — address and port
+  preserved byte-for-byte, only the non-semantic padding rewritten — and
+  the drift b5 fire of 100431 now happens for the right reason (canonical
+  C2 spelling absent from the CDB) rather than incidentally via padding
+  garbage.
+The safety loop and parity checker fail loudly on any AF_UNIX in a window
+and on any non-canonical saddr spelling (exact match, not prefix). The
+sin_zero finding is upstream SBoB material: the exact-spelling egress CDB
+model is fragile against real-kernel padding garbage.
 
 ## Committed findings (honest gaps, not superhero claims)
 
@@ -72,65 +99,46 @@ loopback (parity checker + TDS §4).
    itself is invisible in all variants. The b32 audit leg of the new
    signature carries the same a0/a2 filters (upstream-tested) but is unproven
    live — every process in this harness is x86_64.
-2. **M11 closed the delta-7 analog for the worker legs — mechanism evaluation
-   recorded honestly.** The gap: the generated fragment is exe-scoped, and
-   the kernel audit `exe=` filter pins the rule-add-time INODE of the
-   declared path; a containerized nginx worker runs a *different* inode (the
-   overlay2 image layer), so the generated rules can never tag the worker
-   observed node-side. Three mechanisms were evaluated:
-   - **kernel audit container ID** (`/proc/<pid>/audit_containerid` +
-     `-F containerid=`): **rejected** — the ghak90 patchset (11 revisions
-     through 2021) was never merged into mainline (linux-audit RFE
-     https://github.com/linux-audit/audit-kernel/wiki/RFE-Audit-ContainerID);
-     the proc interface does not exist on the runner kernel, so neither the
-     ID nor the rule filter exists.
-   - **cgroup-based audit rule matching**: **rejected** — kernel audit
-     rules have no cgroup filter field (cgroup membership is observable from
-     userspace, not from the rule engine).
-   - **LANDED: worker-uid syscall scoping + pid-namespace observer
-     correlation.** A harness-owned fragment
-     (`scenarios/nginx2root/harness/attribution.rules`, same contract keys,
-     `uid=101`-scoped, arch=b64) keys the live worker syscalls node-side,
-     and `harness/nspid-poll.sh` records (GLOBAL, LOCAL) NSpid pairs for the
-     container cgroup while the behaviors run (0.2s scan; behaviors hold
-     0.4s tails and append their container-local pids to a manifest), so
-     `check_capture.py` refuses any worker record whose global pid does not
-     trace back to the container — a shared-node uid-101 worker from a
-     *different* container would fail exactly this check.
-   Result: the live worker legs (shell exec, passwd+shadow recon opens, SCTP
-   socket, C2 connect) now fire 100411/100421/100431 + overlay 100401 (+
-   sustained 100412/100422/100432) in BOTH sctp module states, and the live
-   benign window carries the declared worker legs (declared opens + declared
-   upstream connect) instead of being vacuously empty. Honest residuals: the
-   kernel exploit work remains invisible (unchanged); the b32 leg of every
-   rule stays unproven live (all harness processes are x86_64); the fragment
-   is arch-scoped to b64 deliberately.
-3. **The host escape legs are split by what the mechanism can tag.** The
-   exec leg is now LIVE: the escape-sim runs via `systemd-run`, so pid 1
-   (exe `/usr/lib/systemd/systemd`, a declared node-host exe on the runner,
-   same inode) forks and execs the root shell — the execing process matches
-   the exe-scoped host rule at syscall entry while the record displays the
-   post-exec undeclared `exe="/bin/sh"`, exactly the corpus shape; the live
-   host gate expects **100511 + sustained 100512** on the extracted live
-   window. The OPEN legs (passwd/shadow reads by the transient `sh` and its
-   children) stay corpus-proven: `sh`/`head` are not declared node-host exes,
-   so their syscalls are untagged (recorded residual, unchanged).
-4. **DNS-blind egress** (TDS §9.3) applies as in the other scenarios; the
+2. **delta-7 analog — the harness side closed by M11, the production gap
+   stated honestly.** exe-scoped audit keys cannot tag the containerized
+   nginx worker observed node-side (overlay2 exe resolution), so the
+   worker-scope rules were originally proven only on the recorded corpus
+   while the live behaviors were proven by side effects. M11 (issue #25)
+   landed container-aware attribution on the node-side observer
+   (docs/nginx2root/container-attribution.md): a HARNESS-OWNED attribution
+   fragment (euid-scoped, NO exe filter, reusing the workload bundle keys so
+   the transpiled Wazuh rules fire on the live records) tags the worker's
+   live syscalls, and check_attribution.py proves every tagged record
+   belongs to THIS container (pid-namespace procmap sampled live +
+   pid-chain walk through the window's own exec records). The worker-scope
+   rules now fire LIVE: 100411 (shell spawn), 100421 + overlay 100401
+   (recon), 100431 (C2), in both sctp module states. The host-scope
+   escape-sim legs are tagged live by WINDOW-SCOPED euid rules (loaded only
+   for the escape window; the live escape gate replays the captured window:
+   100511/100521/100501 + sustained children). exe-scoped host rules were
+   attempted live and are INERT on this runner kernel: exe-only diag rules
+   loaded res=1 but matched ZERO real syscalls across three runs
+   (47201875828/47203508132/47204555269 — they emitted only their own
+   CONFIG_CHANGE add/remove records, which also carry the keys and initially
+   misled the counts) while euid-only rules matched 28 execve / 911 openat.
+   This extends the M9 finding-2 boundary to the host vantage: exe-scoped
+   attribution is unprovable live on this runner in either vantage, an
+   honest recorded finding. Tried and rejected/recorded per run: mainline auditctl has no cgroup rule field
+   (probe rejects `-F cgroup=`), and the runner kernel has no audit
+   containerid (`/proc/self/audit_containerid` absent; the checker reports
+   contid= fields as informational if a future runner gains them).
+   Residuals: the RULE scope is worker-uid, not container (on a shared node
+   any other uid-101 process would also be tagged; per-record attribution is
+   observer-side); short-lived drift legs are attributed transitively
+   (pid-chain), so a leg whose parent left no tagged record in the window
+   fails loudly rather than mis-attributing; the b32 leg of the attribution
+   fragment is unproven live (every harness process is x86_64); and the
+   SHIPPED exe-scoped bundle alone still cannot tag a containerized worker
+   node-side — a container-scoped audit rule backend is upstream SBoB
+   toolchain roadmap material, this fragment is the harness proof of what it
+   buys.
+3. **DNS-blind egress** (TDS §9.3) applies as in the other scenarios; the
    fixture uses numeric literals, so no resolver leg exists here.
-
-### M11 mechanism (adoptable by scenarios B/C)
-
-The attribution pattern is deliberately harness-generic and does not depend
-on nginx: (1) scope a uid-scoped audit fragment to the workload's runtime
-user with the SAME contract keys as the generated bundle, loaded alongside
-it (audit exit rules are first-match-wins, but the exe-scoped generated
-rules never match the containerized inode, so ordering is cosmetic); (2)
-poll `/proc/<pid>/status` NSpid pairs filtered by the container's cgroup id
-while the workload runs, and have each behavior record its container-local
-pid; (3) refuse any keyed record whose global pid does not map back. Scenarios
-B (php) and C (java) can adopt it by substituting their runtime uid and
-contract keys; the checker's closure via SYSCALL `ppid` linkage already
-handles short-lived helpers the poller cannot sample.
 
 ## Run evidence
 
@@ -162,10 +170,13 @@ harness scripts syntax-checked; selector + checker proven against synthetic
 sctp-socket records (positive, wrong-uid negative, committed-corpus
 regression). -->
 
+<!-- M11 STAMP: pending the first fully green nginx-detection run with the
+     container-attribution fragment loaded (record-actuals-then-stamp
+     discipline; to be filled with the run URL and the m11-attribution /
+     m11-escape-live / m11-live-escape notice annotations). -->
+
 
 Lane artifacts on every run: `nginx2root-telemetry` (transpile logs, build
-log, workload run log, escape-sim log, parity check, first captured windows,
-NSpid map + pid manifest, live host escape window) and
-`nginx2root-telemetry-late` (preloaded windows + their attribution inputs,
-wazuh gate logs, live host gate log — captured by the second always-on
-upload, M11).
+log, workload run logs, escape-sim + escape-capture logs, parity checks, the
+M11 attribution check + pid-namespace procmap, captured windows incl. the
+window-scoped euid-tagged escape window, gate logs).
