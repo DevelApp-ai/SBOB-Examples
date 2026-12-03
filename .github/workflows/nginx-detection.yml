@@ -198,6 +198,7 @@ jobs:
           fi
           echo "sctp module entries now: $(grep -c '^sctp ' /proc/modules || echo 0)"
           echo "::notice title=m10-sctp-state::fresh-host variant: $(grep -c '^sctp ' /proc/modules || echo 0) sctp module entries after the normalize step"
+
       - name: Run the benign + post-RCE flows and capture the windows
         run: |
           set -o pipefail
@@ -398,6 +399,7 @@ jobs:
             --mode drift \
             --expect 100411,100421,100431,100401,100460 \
             --expect-absent 100402,100461,100462,100463,100465 \
+            --expect-sustained 100412,100422,100432 \
             --repeats 8 2>&1 | tee corpus-drift-gate.log
           # 100465 is expected-absent here honestly: the recorded M9 corpus
           # predates the sctp-socket (6,5) signature — its drift window has
