@@ -28,6 +28,10 @@ jobs:
           // Query by head_branch instead: the newest nginx-detection run on
           // the PR branch, polled until completed, then dump failed jobs.
           let target = null;
+          // settle delay: a lane run triggered by the same push takes a few
+          // seconds to register; without this the first query below lists only
+          // the PREVIOUS completed run and the dump posts stale details.
+          await sleep(45000);
           for (let i = 0; i < 40; i++) {
             let lanes = [];
             for (const q of [{ branch }, {}]) {
