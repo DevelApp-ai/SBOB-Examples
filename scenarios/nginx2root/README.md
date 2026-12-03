@@ -19,7 +19,7 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
 |---|---|
 | `workload/` | the nginx fixture (official nginx image): Dockerfile, nginx.conf, entrypoint, `www/index.html` |
 | `harness/run-behaviors.sh` | in-container orchestration: warm-up, benign window, post-RCE drift window (executed as worker uid 101), capture, pre-checks |
-| `harness/capture-window.sh` | audit-log window extraction (worker keys uid=101; node-scoped signature keys uid=0) |
+| `harness/capture-window.sh` | audit-log window extraction (worker keys uid=101; node-scoped signature keys uid=0; the sctp-socket creation key worker uid=101, M10) |
 | `harness/check_capture.py` | runner-side parity + safety checker |
 | `harness/logtest-replay.ts` | file-driven logtest-API replay (vendored; session-based, `--repeats` for sustained children) |
 | `telemetry/` | recorded corpus: `nginx-benign.audit`, `nginx-drift.audit`, `host-escape.audit` |
@@ -32,17 +32,23 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
 |---|---|---|---|---|
 | 1 | worker shell spawn (execve `/bin/sh` from the worker) | worker | `execs[]` = `/usr/sbin/nginx` only | 100411 (sustained 100412) |
 | 2 | recon reads `/etc/passwd`, `/etc/shadow` | worker | not in `opens[]`; shadow trips the sensitive-file overlay | 100421 + **100401** (100422 sustained) |
-| 3 | first SCTP socket → `request_module` autoloads the sctp kernel module | **host** | module-load signature, node-scoped key, uid-0 modprobe | **100460** |
+| 3 | first SCTP socket → `request_module` autoloads the sctp kernel module (fresh host) | **host** | module-load signature, node-scoped key, uid-0 modprobe | **100460** |
+| 3b | the SCTP socket creation itself — observable whether or not the module was already loaded (worker uid 101) | **host** (node-scoped key, worker-attributed) | sctp-socket signature (SBoB (6,5), M10) | **100465** |
 | 4 | container escape → root shell on the host; uid-0 reads | **host** | root shell in no host SBoB (slot 5) | 100511 / 100521 + **100501** (100512/100522 sustained) |
 | 5 | C2 callback (loopback stand-in `127.0.0.1:4446`) | worker | `egress[]` = upstream `10.96.100.40:8443`… only declared peer | 100431 (sustained 100432) |
 
 ## Honest gaps (committed findings, not superhero claims)
 
-- **The kernel LPE work is invisible to userspace audit.** Only the
-  module-load *event* (sctp autoload) is observable — and on hosts where sctp
-  is already loaded there is no event at all. Both variants are recorded:
-  the lane fires 100460 live iff the autoload happened on the runner;
-  otherwise the sctp-already-loaded variant is the expected-silent finding.
+- **The kernel LPE work is invisible to userspace audit.** Two observables
+  exist for the SCTP pivot, covering both module states (M10): the
+  module-load *event* (sctp autoload, rule 100460 — fires only on a fresh
+  host; on already-loaded hosts there is no event at all) and the SCTP
+  socket *creation* (rule 100465 — node-scoped key, worker-attributed,
+  observable in BOTH states). The lane exercises both variants
+  deterministically: `modprobe -r sctp` normalizes the first window to the
+  fresh-host variant (100460 + 100465 live), `modprobe sctp` precedes the
+  second window where 100460 must stay silent and 100465 must fire alone.
+  The kernel exploit work itself remains invisible in all variants.
 - **delta-7 analog:** exe-scoped audit keys cannot tag the containerized
   nginx worker observed node-side, so worker-scope drift rules are proven on
   the recorded corpus and the behaviors live by side effects; the host-scope

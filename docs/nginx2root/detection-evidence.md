@@ -1,6 +1,6 @@
 # Scenario D detection evidence — NGINX2Root (CVE-2026-123007 + kernel SCTP LPE chain) vs SBoB detection
 
-**Milestone:** M9 (issue #15) — NGINX2Root detection replay, worker + host scope.
+**Milestone:** M9 (issue #15) — NGINX2Root detection replay, worker + host scope; M10 (issue #24) — the SCTP already-loaded silent window closed.
 **Lane:** `.github/workflows/nginx-detection.yml` · **Harness:** `scenarios/nginx2root/`
 **Workload contracts:** `sbobs/workload/nginx-worker.yaml` (slot 4, band `1004xx`) · `sbobs/workload/node-host.yaml` (slot 5, band `1005xx`)
 
@@ -28,7 +28,8 @@ pinned wazuh-manager 4.14.6:
 | worker shell spawn (`execve /bin/sh`) | **100411** | 100412 (8/120s) |
 | recon open `/etc/passwd` | **100421** | 100422 |
 | recon open `/etc/shadow` | 100421 + sensitive-file overlay **100401** (level 12) | 100422 / 100409 |
-| first SCTP socket → sctp module autoload (uid-0 modprobe, node-scoped key) | host-scope **100460** | — |
+| first SCTP socket → sctp module autoload (uid-0 modprobe, node-scoped key) | host-scope **100460** (fresh host only) | — |
+| the SCTP socket creation itself — worker uid 101, node-scoped key | **100465** (BOTH module states, M10) | — |
 | C2 callback (loopback stand-in) | **100431** | 100432 (8/120s) |
 
 Host scope (slot 5), recorded corpus `host-escape.audit`:
@@ -40,23 +41,32 @@ Host scope (slot 5), recorded corpus `host-escape.audit`:
 | uid-0 read `/etc/shadow` | 100521 + overlay **100501** (level 12) | 100522 / 100509 |
 
 Gates: corpus-benign silent (×8, one session); corpus-drift expects
-100411/100421/100431/100401/100460 with sustained 100412/100422/100432;
-corpus-escape expects 100511/100521/100501 with sustained 100512/100522; live
-benign silent; live drift fires 100460 iff the sctp autoload actually happened
-on the runner (see findings). Safety: every SOCKADDR in every window is the
-declared upstream or loopback (parity checker + TDS §4).
+100411/100421/100431/100401/100460 with sustained 100412/100422/100432 and
+asserts 100465 absent (the recorded M9 corpus predates the sctp-socket key —
+honest recorded-vs-live boundary); corpus-escape expects 100511/100521/100501
+with sustained 100512/100522; live benign silent; live drift fires 100460 iff
+the sctp autoload actually happened on this runner PLUS 100465 always; the
+deterministic already-loaded window (M10) must stay silent for 100460 and fire
+100465 alone. Safety: every SOCKADDR in every window is the declared upstream
+or loopback (parity checker + TDS §4).
 
 ## Committed findings (honest gaps, not superhero claims)
 
-1. **The kernel LPE is invisible to userspace audit.** Only the module-load
-   *event* is observable. On hosts where the sctp module is already loaded
-   there is no event at all — since M10 the lane exercises that variant
-   DETERMINISTICALLY (modprobe -r sctp normalizes the first window to the
-   fresh-host variant; modprobe sctp precedes a second drift window that
-   must stay silent for 100460 and replay alert-free). The gap itself is
-   upstream, not a lane limitation: the SCTP socket *creation* is observable
-   in both module states and needs a restricted-socket signature policy
-   (DevelApp-ai/Software-Bill-of-Behavior#49, tracked here as issue #24).
+1. **The kernel LPE is invisible to userspace audit — but both SCTP pivot
+   observables are now gated.** The module-load *event* (rule 100460) fires
+   only on a fresh host; on hosts where the sctp module is already loaded
+   there is no event at all. M10 closed that silent window: the SCTP socket
+   *creation* is keyed node-side by the sctp-socket signature (rule 100465,
+   SBoB (6,5), landed upstream as
+   [Software-Bill-of-Behavior#49](https://github.com/DevelApp-ai/Software-Bill-of-Behavior/issues/49)
+   via PR #48, pin `d9604a73`) — observable in BOTH module states, attributed
+   to the worker (uid 101). The lane exercises both variants DETERMINISTICALLY
+   (modprobe -r sctp → fresh-host window: 100460 + 100465; modprobe sctp →
+   already-loaded window: 100460 silent, 100465 alone). The residual true
+   blind spot is unchanged and stated honestly: the kernel exploit work
+   itself is invisible in all variants. The b32 audit leg of the new
+   signature carries the same a0/a2 filters (upstream-tested) but is unproven
+   live — every process in this harness is x86_64.
 2. **delta-7 analog:** exe-scoped audit keys cannot tag the containerized
    nginx worker observed node-side (overlay2 paths), so worker-scope rules
    are proven on the recorded corpus while the behaviors are proven live by
