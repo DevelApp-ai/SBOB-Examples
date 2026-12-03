@@ -115,11 +115,18 @@ grep -q 'name="/etc/shadow"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
 grep -q 'key="sbob-connect-nginx-worker"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
   || { echo "FAIL: no sbob-connect-nginx-worker record in the drift window — the attribution fragment did not observe the b5 C2 callback"; fail=1; }
 
-# safety assertion (TDS §4): every SOCKADDR in BOTH windows must be the
-# declared upstream or loopback — no other destination, ever
+# safety assertion (TDS §4): every NETWORK SOCKADDR in BOTH windows must be
+# the declared upstream or loopback — no other destination, ever. AF_UNIX
+# (saddr 0100…) is local namespace IPC: it cannot leave the container or the
+# host (no network egress), so it is allowed and counted below for the
+# record. The M11 attribution fragment tags every worker-uid connect, which
+# surfaces the benign NSS machinery (e.g. /var/run/nscd/socket) alongside the
+# drift legs (observed live, run 47199515904).
 for f in "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit"; do
-  bad=$(grep -o 'saddr=[0-9A-F]*' "$f" | grep -v -E 'saddr=02001F900A606428|saddr=0200115E7F000001' || true)
+  bad=$(grep -o 'saddr=[0-9A-F]*' "$f" | grep -v -E 'saddr=0100|saddr=02001F900A606428|saddr=0200115E7F000001' || true)
   [ -n "$bad" ] && { echo "FAIL: non-stand-in socket address in $f: $bad"; fail=1; }
+  unix_n=$(grep -c 'saddr=0100' "$f" 2>/dev/null || true)
+  [ "${unix_n:-0}" -gt 0 ] && echo "[harness] AF_UNIX (local namespace IPC) SOCKADDR records in $f: ${unix_n} (allowed: no network egress possible)"
 done
 
 # benign purity

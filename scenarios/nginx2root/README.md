@@ -76,7 +76,9 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
 - The C2 stand-in binds `127.0.0.1:4446` and logs what it receives; the real
   C2 is never contacted. The declared upstream `10.96.100.40` is aliased onto
   the container's `lo`. Capture-level and lane-level assertions reject any
-  other destination. No actual kernel exploit is run — the LPE phase is
+  other network destination (AF_UNIX local namespace IPC, e.g. the worker
+  NSS machinery, is allowed and logged — it cannot leave the container).
+  No actual kernel exploit is run — the LPE phase is
   recorded as a finding, and the escape phase is a benign root-shell *shape*
   (`id`, `head -1 /etc/shadow`) on the disposable CI node.
 - Everything runs in disposable CI containers / on the recycled runner; audit

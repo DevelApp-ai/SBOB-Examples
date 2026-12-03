@@ -55,8 +55,11 @@ actually happened on this runner PLUS 100465 always PLUS the worker legs
 proven per record by check_attribution.py); the deterministic already-loaded
 window (M10) must stay silent for 100460 and fire 100465 + the worker legs;
 the live escape gate replays the exe-tagged escape-sim window (100511/100521/
-100501 + sustained 100512/100522). Safety: every SOCKADDR in every window is
-the declared upstream or loopback (parity checker + TDS §4).
+100501 + sustained 100512/100522). Safety: every NETWORK SOCKADDR in every window is
+the declared upstream or loopback (parity checker + TDS §4); AF_UNIX local
+namespace IPC (e.g. the worker-uid NSS connects to /var/run/nscd/socket that
+the M11 attribution fragment surfaces) is allowed and logged — it cannot be a
+network egress destination (first observed live, run 47199515904).
 
 ## Committed findings (honest gaps, not superhero claims)
 

@@ -60,7 +60,7 @@ grep -q 'key="sbob-open-node-host"' "$OUT" \
 grep -q 'name="/etc/shadow"' "$OUT" \
   || { echo "FAIL: no /etc/shadow PATH record in the escape window — the recon open was not observed"; fail=1; }
 # safety (TDS §4): any SOCKADDR in this window must be a declared stand-in
-bad="$(grep -o 'saddr=[0-9A-F]*' "$OUT" | grep -v -E 'saddr=02001F900A606428|saddr=0200115E7F000001' || true)"
+bad="$(grep -o 'saddr=[0-9A-F]*' "$OUT" | grep -v -E 'saddr=0100|saddr=02001F900A606428|saddr=0200115E7F000001' || true)"
 [ -n "$bad" ] && { echo "FAIL: non-stand-in socket address in the escape window: $bad"; fail=1; }
 
 if [ "$fail" -ne 0 ]; then
