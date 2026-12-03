@@ -28,9 +28,9 @@ name: nginx-detection
 #      rule itself is upstream: DevelApp-ai/Software-Bill-of-Behavior#49
 #   8. M11 (issue #25): a lane-side container-attribution observer rule keys
 #      the worker's live behaviors node-side (sbob-container-nginx-worker;
-#      kernel audit container-ID primary, uid+loginuid fallback: uid=101
-#      and auid!=4294967295, which excludes node daemons — first run
-#      46710402174 caught node uid-101 noise via the strict safety check) —
+#      kernel audit container-ID primary, uid-101 fallback with the
+#      connect rule scoped to AF_INET (a0=2), which excludes the AF_UNIX
+#      node noise observed on run 46710402174) —
 #      check_attribution.py asserts shell exec + recon opens + C2 connect
 #      are observed as events, not only as side effects
 
@@ -157,12 +157,16 @@ jobs:
                   -F containerid=424242 -k sbob-container-nginx-worker 2>/dev/null; then
             MODE=containerid
             echo "observer mode: kernel audit container-ID 424242 on container init pid $CPID"
-          elif sudo auditctl -a always,exit -F arch=b64 -S execve,open,openat,connect \
-                  -F uid=101 -F auid!=4294967295 -k sbob-container-nginx-worker 2>/dev/null \
-               && sudo auditctl -a always,exit -F arch=b32 -S execve,open,openat,connect \
-                  -F uid=101 -F auid!=4294967295 -k sbob-container-nginx-worker 2>/dev/null; then
+          elif sudo auditctl -a always,exit -F arch=b64 -S execve,open,openat \
+                  -F uid=101 -k sbob-container-nginx-worker 2>/dev/null \
+               && sudo auditctl -a always,exit -F arch=b32 -S execve,open,openat \
+                  -F uid=101 -k sbob-container-nginx-worker 2>/dev/null \
+               && sudo auditctl -a always,exit -F arch=b64 -S connect -F a0=2 \
+                  -F uid=101 -k sbob-container-nginx-worker 2>/dev/null \
+               && sudo auditctl -a always,exit -F arch=b32 -S connect -F a0=2 \
+                  -F uid=101 -k sbob-container-nginx-worker 2>/dev/null; then
             MODE=uid
-            echo "observer mode: uid+loginuid fallback (kernel audit container-ID unavailable on this runner) — uid 101 = nginx worker, auid != 4294967295 excludes node daemons (systemd-resolve &c: node-side uid-101 noise observed on run 46710402174 as an AF_UNIX nscd connect)"
+            echo "observer mode: uid-101 fallback (kernel audit container-ID unavailable on this runner). connect scoped to AF_INET (a0=2): the run 46710402174 noise was an AF_UNIX nscd connect. NOTE the auid discriminator tried on run 46970489051 was WRONG here: GitHub runner job processes carry auid=4294967295 (no audit login session), so it excluded the harness-spawned container events too — dropped."
           else
             echo "FAIL: neither container-ID nor uid-scope observer rule could be installed"
             exit 1
@@ -472,4 +476,4 @@ jobs:
             done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY" || true
-          echo "::error title=fail-lines::$(grep -hE '^FAIL:|^ERROR:' workload-run.log workload-run-preloaded.log parity-check.log parity-check-preloaded.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"
+          echo "::error title=fail-lines::$(grep -hE '^FAIL:|^ERROR:|^\[attribution\]' workload-run.log workload-run-preloaded.log parity-check.log parity-check-preloaded.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log attribution-check.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"

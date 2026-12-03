@@ -19,7 +19,7 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const NL = String.fromCharCode(10);
-            const sha = '123c6d33de88bdedad90bac135343f8eff9327e9';
+            const sha = context.sha;
             const issueNumber = context.issue.number;
             if (!issueNumber) { core.warning('not a pull request event'); }
             else {
@@ -42,7 +42,7 @@ jobs:
                       if (/^[0-9]+$/.test(jobId)) {
                         const res = await github.request('GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs', { owner, repo, job_id: jobId });
                         const lines = String(res.data).split(NL);
-                        const errLines = lines.filter(function (l) { return /error|exception|failed|assert/i.test(l); }).slice(0, 120);
+                        const errLines = lines.filter(function (l) { return /error|exception|failed|assert|FAIL|\[attribution\]/i.test(l); }).slice(0, 120);
                         const tail = errLines.length ? errLines.join(NL) : lines.slice(-80).join(NL);
                         body += '```' + NL + tail + NL + '```' + NL + NL;
                       }

@@ -61,8 +61,16 @@ def check(window: str, events: list[dict]) -> int:
     have_passwd = any('type=PATH' in ln and 'name="/etc/passwd"' in ln for ln in text)
     have_shadow = any('type=PATH' in ln and 'name="/etc/shadow"' in ln for ln in text)
     have_c2 = any("type=SOCKADDR" in ln and ("saddr=" + C2_SADDR_PREFIX) in ln for ln in text)
+    exes = {}
+    for lines in keyed:
+        for ln in lines:
+            if ln.startswith("type=SYSCALL"):
+                m = re.search(r'exe="([^"]*)"', ln)
+                if m:
+                    exes[m.group(1)] = exes.get(m.group(1), 0) + 1
     print(f"[attribution] {window}: keyed events={len(keyed)} "
           f"shell={have_shell} /etc/passwd={have_passwd} /etc/shadow={have_shadow} c2={have_c2}")
+    print(f"[attribution] {window}: keyed SYSCALL exe histogram: {sorted(exes.items(), key=lambda kv: -kv[1])}")
     fail = 0
     for ok, what in ((have_shell, "worker shell exec (execve /bin/sh)"),
                      (have_passwd, "recon open /etc/passwd"),
