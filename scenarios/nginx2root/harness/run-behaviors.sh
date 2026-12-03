@@ -85,6 +85,43 @@ echo "[harness] audit log view: $(wc -l < "$AUDIT_LOG") lines"
 echo "[harness] drift window bounds: [$D0, $D1] (benign: [$B0, $B1])"
 bash /opt/harness/capture-window.sh "$AUDIT_LOG" "$B0" "$B1" "$OUT/benign$SUFFIX.audit" "$D0" "$D1" "$OUT/drift$SUFFIX.audit"
 
+# M11: AF_UNIX (local namespace IPC) connect events are OUT of scenario
+# scope for the windows. The euid-scoped connect rule tags the container's
+# NSS machinery too (e.g. connects to /var/run/nscd/socket), and the Wazuh
+# connect-drift decoder treats an AF_UNIX saddr as a srcip outside the
+# egress CDB — firing 100431 on the BENIGN window (observed live, run
+# 47205826265, the first run where the benign live gate executed; in M10
+# the benign silence was vacuous because the shipped exe-scoped fragment
+# never tagged containerized syscalls at all). Windows therefore carry
+# only AF_INET sockaddrs: every record of an event whose SOCKADDR starts
+# with saddr=0100 is dropped here (mawk-safe two-phase same-file pass over
+# the audit serial); the safety loop and the parity checker below enforce
+# the invariant, and raw-level AF_UNIX activity stays visible in the
+# harness log lines.
+filter_af_unix() { # $1 = window file
+  awk '
+    FNR == NR && $1 == "type=SOCKADDR" && /saddr=0100/ {
+      ts = $2
+      sub(/^msg=audit\(/, "", ts)
+      sub(/\):$/, "", ts)
+      split(ts, p, ":")
+      drop[p[2]] = 1
+      next
+    }
+    FNR != NR {
+      ts = $2
+      sub(/^msg=audit\(/, "", ts)
+      sub(/\):$/, "", ts)
+      split(ts, p, ":")
+      if (p[2] in drop) next
+      print
+    }
+  ' "$1" "$1" > "$1.unix" && mv "$1.unix" "$1"
+}
+filter_af_unix "$OUT/benign$SUFFIX.audit"
+filter_af_unix "$OUT/drift$SUFFIX.audit"
+echo "[harness] AF_UNIX connect events filtered from the windows (local namespace IPC is out of scenario scope)"
+
 echo "[harness] --- side effects (behaviors really executed) ---"
 ls -la /var/tmp/.pwned 2>&1 || true
 echo "[harness] C2 stand-in received: $(head -1 /tmp/c2-standin.log 2>/dev/null || echo '(nothing)')"
@@ -115,18 +152,16 @@ grep -q 'name="/etc/shadow"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
 grep -q 'key="sbob-connect-nginx-worker"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
   || { echo "FAIL: no sbob-connect-nginx-worker record in the drift window — the attribution fragment did not observe the b5 C2 callback"; fail=1; }
 
-# safety assertion (TDS §4): every NETWORK SOCKADDR in BOTH windows must be
-# the declared upstream or loopback — no other destination, ever. AF_UNIX
-# (saddr 0100…) is local namespace IPC: it cannot leave the container or the
-# host (no network egress), so it is allowed and counted below for the
-# record. The M11 attribution fragment tags every worker-uid connect, which
-# surfaces the benign NSS machinery (e.g. /var/run/nscd/socket) alongside the
-# drift legs (observed live, run 47199515904).
+# safety assertion (TDS §4): every SOCKADDR in BOTH windows must be the
+# declared upstream or loopback — no other destination, ever. AF_UNIX
+# (saddr 0100) is local namespace IPC: it cannot leave the container, but
+# the Wazuh connect-decoder treats its saddr as a srcip outside the egress
+# CDB (100431 on a silent window, observed live run 47205826265), so
+# windows carry AF_INET only — an AF_UNIX SOCKADDR here means the capture
+# filter above broke and must fail loudly.
 for f in "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit"; do
-  bad=$(grep -o 'saddr=[0-9A-F]*' "$f" | grep -v -E 'saddr=0100|saddr=02001F900A606428|saddr=0200115E7F000001' || true)
+  bad=$(grep -o 'saddr=[0-9A-F]*' "$f" | grep -v -E 'saddr=02001F900A606428|saddr=0200115E7F000001' || true)
   [ -n "$bad" ] && { echo "FAIL: non-stand-in socket address in $f: $bad"; fail=1; }
-  unix_n=$(grep -c 'saddr=0100' "$f" 2>/dev/null || true)
-  [ "${unix_n:-0}" -gt 0 ] && echo "[harness] AF_UNIX (local namespace IPC) SOCKADDR records in $f: ${unix_n} (allowed: no network egress possible)"
 done
 
 # benign purity

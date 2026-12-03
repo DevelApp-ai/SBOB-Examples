@@ -8,11 +8,13 @@ test/corpus/php-*.audit.
 Runs on the CI runner (stdlib only) against the two captured telemetry windows
 BEFORE any replay, asserting:
 
-  safety  every NETWORK SOCKADDR in both windows decodes to the declared
-          upstream (10.96.100.40, loopback-local alias) or loopback — no
-          socket in this demo ever leaves the container (TDS 4 hard rule);
-          AF_UNIX (saddr 0100…) local namespace IPC is allowed and logged —
-          it cannot be a network egress destination
+  safety  every SOCKADDR in both windows decodes to the declared upstream
+          (10.96.100.40, loopback-local alias) or loopback — no socket in
+          this demo ever leaves the container (TDS 4 hard rule). AF_UNIX
+          (saddr 0100) local namespace IPC is filtered out at capture: the
+          Wazuh connect decoder treats its saddr as a srcip and would fire
+          the connect-drift rule on a silent window (run 47205826265), so an
+          AF_UNIX SOCKADDR in a window FAILS this check
   shape   workload records carry the nginx-worker keys (since M11 the harness
           container-attribution fragment tags the containerized worker legs
           with them node-side — the shipped exe-scoped rules alone cannot);
@@ -53,11 +55,12 @@ DECLARED_OPEN_PREFIXES = (
 )
 DECLARED_PEER_SADDRS = ("02001F900A606428",)   # 10.96.100.40:8080 (declared upstream)
 C2_STANDIN_SADDRS = ("0200115E7F000001",)       # 127.0.0.1:4446 (C2 stand-in)
-# AF_UNIX (saddr prefix 0100) is local namespace IPC — it cannot be a network
-# egress destination, and TDS §4 gates network destinations. The M11
-# attribution fragment tags every worker-uid connect, which also surfaces the
-# benign NSS machinery (e.g. /var/run/nscd/socket, observed live run 47199515904).
-AF_UNIX_SADDR_PREFIX = ("0100",)
+# Windows carry AF_INET sockaddrs ONLY. AF_UNIX (saddr prefix 0100) is local
+# namespace IPC with no egress possible, but the Wazuh connect-drift decoder
+# treats its saddr as a srcip outside the egress CDB and fires 100431 on a
+# must-be-silent window (observed live, run 47205826265 — the NSS machinery
+# the M11 attribution fragment surfaces). The harness filters AF_UNIX connect
+# events at capture; an AF_UNIX SOCKADDR here means that filter broke.
 WORKLOAD_KEYS = (
     "sbob-exec-nginx-worker",
     "sbob-open-nginx-worker",
@@ -97,7 +100,7 @@ def main() -> int:
     for name, text in (("benign", benign), ("drift", drift)):
         for m in re.finditer(r"saddr=([0-9A-F]+)", text):
             s = m.group(1)
-            if not any(s.startswith(p) for p in DECLARED_PEER_SADDRS + C2_STANDIN_SADDRS + AF_UNIX_SADDR_PREFIX):
+            if not any(s.startswith(p) for p in DECLARED_PEER_SADDRS + C2_STANDIN_SADDRS):
                 bad(f"{name} window: non-stand-in socket address saddr={s}")
         for line in text.splitlines():
             if 'key="sbob-' in line and "type=SYSCALL" in line:

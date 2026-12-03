@@ -80,7 +80,9 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
   C2 is never contacted. The declared upstream `10.96.100.40` is aliased onto
   the container's `lo`. Capture-level and lane-level assertions reject any
   other network destination (AF_UNIX local namespace IPC, e.g. the worker
-  NSS machinery, is allowed and logged — it cannot leave the container).
+  NSS machinery, cannot leave the container — it is filtered out of the
+  captured windows at capture time, because the Wazuh connect-decoder would
+  otherwise fire the connect-drift rule on a silent window, run 47205826265).
   No actual kernel exploit is run — the LPE phase is
   recorded as a finding, and the escape phase is a benign root-shell *shape*
   (`id`, `head -1 /etc/shadow`) on the disposable CI node.

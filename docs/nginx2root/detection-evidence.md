@@ -55,11 +55,16 @@ actually happened on this runner PLUS 100465 always PLUS the worker legs
 proven per record by check_attribution.py); the deterministic already-loaded
 window (M10) must stay silent for 100460 and fire 100465 + the worker legs;
 the live escape gate replays the window-scoped euid-tagged escape-sim window
-(100511/100521/100501 + sustained 100512/100522). Safety: every NETWORK SOCKADDR in every window is
-the declared upstream or loopback (parity checker + TDS §4); AF_UNIX local
-namespace IPC (e.g. the worker-uid NSS connects to /var/run/nscd/socket that
-the M11 attribution fragment surfaces) is allowed and logged — it cannot be a
-network egress destination (first observed live, run 47199515904).
+(100511/100521/100501 + sustained 100512/100522). Safety: every SOCKADDR in every window is the
+declared upstream or loopback (parity checker + TDS §4). AF_UNIX local
+namespace IPC (e.g. the worker-uid NSS connects to /var/run/nscd/socket the
+M11 attribution fragment surfaces, first observed live run 47199515904) is
+FILTERED OUT at capture: the Wazuh connect-decoder treats an AF_UNIX saddr
+as a srcip outside the egress CDB and fired 100431 on the benign window
+(run 47205826265, the first run where the benign live gate executed — in
+M10 its silence was vacuous because the inert exe-scoped fragment tagged
+nothing), so windows carry AF_INET sockaddrs only and the safety loop +
+parity checker fail loudly on any AF_UNIX in a window.
 
 ## Committed findings (honest gaps, not superhero claims)
 
