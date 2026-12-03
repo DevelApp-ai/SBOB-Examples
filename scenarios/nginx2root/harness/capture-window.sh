@@ -18,6 +18,13 @@
 #     are node-wide by design (Mode B, TDS 7.4) and a CI runner node is a
 #     shared node — the harness attributes windows to the workload, exactly
 #     what rulePolicies.processAllowed exemptions do in a real deployment
+#   - SYSCALL records with the sctp-socket signature key
+#     (sbob-sctp-socket, M10 / SBoB (6,5)) attributed to the workload by the
+#     WORKER uid (101): the SCTP socket open is performed by the workload
+#     process itself — the key is node-wide but this scenario's only SCTP
+#     open is the post-RCE worker leg, so the worker-uid attribution ties
+#     the record to this workload's window (observable in BOTH sctp module
+#     states — the module-load already-loaded companion)
 #   - the EXECVE / PATH / SOCKADDR records belonging to a selected SYSCALL
 #     event (auditd writes an event's records contiguously, SYSCALL first,
 #     so a single print flag replaces id bookkeeping)
@@ -66,10 +73,14 @@ cap() { # $1=t0 $2=t1 -> selected records on stdout
       for (i = 3; i <= NF; i++) {
         if (uid == "" && $i ~ /^uid=/) { uid = substr($i, 5) }
       }
+      # M10: the sctp-socket signature key is WORKER-attributed — the socket
+      # open is the workload syscall (uid 101), not a host-side consequence
+      # like the uid-0 modprobe autoload
       if (tsv >= t0 + 0 && tsv <= t1 + 0) {
         if (/key="sbob-exec-nginx-worker"/ || /key="sbob-open-nginx-worker"/ || /key="sbob-connect-nginx-worker"/) printing = 1
-        else if (/key="sbob-container-nginx-worker"/ && uid == "101") printing = 1   # M11: container-attribution observer (issue #25)
         else if ((/key="sbob-memfd"/ || /key="sbob-module-load"/ || /key="sbob-namespace-change"/ || /key="sbob-process-tracing"/) && uid == "0") printing = 1
+        else if (/key="sbob-sctp-socket"/ && uid == "101") printing = 1
+        else if (/key="sbob-container-nginx-worker"/ && uid == "101") printing = 1   # M11: container-attribution observer (issue #25)
       }
       if (printing) print
       next
