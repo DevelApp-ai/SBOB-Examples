@@ -35,6 +35,22 @@ name: nginx-detection
 #      silent window is closed. The committed M9 corpus predates the key, so
 #      the corpus-drift gate asserts 100465 absent there (honest boundary:
 #      recorded corpus vs live proof).
+#   9. M11 (issue #25): container-aware attribution on the node-side
+#      observer. A HARNESS-OWNED attribution fragment
+#      (scenarios/nginx2root/harness/container-attribution.rules) tags the
+#      live worker legs node-side — euid-scoped, NO exe filter (the
+#      containerized worker's exe resolves to an overlay2 path node-side, so
+#      the shipped exe-scoped rules cannot tag it: the delta-7 boundary),
+#      REUSING the workload keys so the transpiled Wazuh rules fire live.
+#      Per-record container attribution is proven by check_attribution.py:
+#      a pid-namespace procmap (procmap-sample.sh, sampled live during the
+#      windows) + a pid-chain walk through each window's own exec records.
+#      The escape-sim host legs are tagged live by WINDOW-SCOPED euid rules
+#      (exe-scoped host rules proven inert live on this runner kernel) and
+#      gate 100511/100521/100501 live. Live gates now EXPECT
+#      the worker-scope rules to fire live: 100411/100421/100431 + overlay
+#      100401. Probed and recorded per run: mainline auditctl has no cgroup
+#      rule field; the runner kernel has no audit containerid.
 
 on:
   push:
@@ -148,6 +164,29 @@ jobs:
           after=$(sudo grep -c 'key="sbob-memfd"' /var/log/audit/audit.log 2>/dev/null || echo 0)
           echo "sbob-memfd record count: before=$before after=$after"
           [ "${after:-0}" -gt "${before:-0}" ] && echo "OK: node-side sbob emission works" || echo "WARN: probe not logged"
+          # M11 (issue #25): the harness container-attribution fragment:
+          # euid-scoped worker rules (no exe filter) reusing the workload
+          # keys. HARNESS-ONLY, never part of the shipped bundle: the shipped
+          # exe-scoped fragment cannot tag the containerized worker node-side
+          # (overlay2 exe resolution). The escape-sim host legs are NOT here:
+          # they are window-scoped euid rules loaded by the escape step
+          # (exe-scoped host rules proven inert live on this runner kernel).
+          # See harness/container-attribution.rules header.
+          sudo auditctl -R scenarios/nginx2root/harness/container-attribution.rules
+          echo "--- loaded rules (bundle + M11 attribution fragment) ---"
+          sudo auditctl -l
+          # M11 mechanism probes (issue #25, cheapest-that-works ladder):
+          if sudo test -e /proc/self/audit_containerid; then
+            echo "::notice title=m11-containerid::kernel audit containerid PRESENT on this runner — check_attribution.py reports contid= fields if they appear in records"
+          else
+            echo "::notice title=m11-containerid::kernel audit containerid NOT available on this runner kernel — observer-side pid-namespace attribution is the landed mechanism"
+          fi
+          if probe="$(sudo auditctl -a always,exit -F arch=b64 -S execve -F cgroup=/demo 2>&1)"; then
+            sudo auditctl -d always,exit -F arch=b64 -S execve -F cgroup=/demo >/dev/null 2>&1 || true
+            echo "::notice title=m11-cgroup-field::UNEXPECTED: auditctl accepted a cgroup rule field on this runner — the M11 mechanism ladder should be revisited"
+          else
+            echo "::notice title=m11-cgroup-field::auditctl has no cgroup rule field on this runner (probe rejected: $(echo "$probe" | head -1)) — cgroup attribution is observer-side"
+          fi
 
       - name: "Normalize sctp module state (fresh-host variant, M10)"
         run: |
@@ -166,6 +205,16 @@ jobs:
       - name: Run the benign + post-RCE flows and capture the windows
         run: |
           set -o pipefail
+          mkdir -p telemetry-run
+          # M11: sample the container's live process set (pid-namespace
+          # membership) while the windows run — the attribution checker's
+          # evidence base. Long-lived container processes (nginx master,
+          # workers, the harness bash) are caught directly; short-lived
+          # drift legs are attributed transitively via the pid-chain walk.
+          # cgroupns-private runners render /proc/<pid>/cgroup
+          # container-relative, so the pid-ns inode is the stable boundary.
+          INIT_PID=$(docker inspect -f '{{.State.Pid}}' "$WORKLOAD_CONTAINER")
+          sudo bash scenarios/nginx2root/harness/procmap-sample.sh "$INIT_PID" telemetry-run/m11-procmap.txt 60 &
           rc=0
           docker exec -e AUDIT_LOG=/host-audit/audit.log "$WORKLOAD_CONTAINER" \
             bash /opt/harness/run-behaviors.sh 2>&1 | tee workload-run.log || rc=$?
@@ -178,17 +227,50 @@ jobs:
           echo "--- drift window ---"; cat telemetry-run/drift.audit 2>/dev/null || true
           exit $rc
 
-      - name: "Escape simulation on the node (post-LPE host root shell shape, for the live record)"
+      - name: "Escape simulation on the node (post-LPE host root shell shape, window-scoped euid rules — M11)"
         run: |
           # the container-escape phase is observed host-side; this lane runs
-          # the escaped-root-shell SHAPE as a node root process so the node
-          # audit log carries the live record (host-scope rules are proven on
-          # the recorded corpus — the live exe-scoped host fragment cannot tag
-          # /bin/sh on a CI runner, recorded as the delta-7 analog)
+          # the escaped-root-shell SHAPE as a node root process. Since M11
+          # (issue #25) the legs are tagged live by WINDOW-SCOPED euid rules:
+          # exe-scoped host rules were attempted live and proven INERT on this
+          # runner kernel (rules load res=1 but matched zero real syscalls
+          # across runs 47201875828/47203508132/47204555269 — exe-only diag
+          # rules emitted only their own CONFIG_CHANGE add/remove records
+          # while euid-only rules matched 28 execve / 911 openat), extending
+          # the M9 overlay2 finding to the host vantage. The landed mechanism
+          # mirrors the node-scoped signature-key model: euid=0 rules exist
+          # ONLY between E0 and E1, so every sbob-exec-node-host /
+          # sbob-open-node-host record is an escape-sim leg by construction —
+          # the rule lifetime is the attribution boundary. The captured window
+          # is replayed through the host-only ruleset later in the lane
+          # (live escape gate).
+          set -o pipefail
+          # host legs: window-scoped euid rules (the honest mechanism — see
+          # the step comment and harness/container-attribution.rules)
+          sudo auditctl -a always,exit -F arch=b64 -S execve -F euid=0 -k sbob-exec-node-host
+          sudo auditctl -a always,exit -F arch=b64 -S open,openat -F euid=0 -k sbob-open-node-host
+          E0=$(date +%s.%N)
           sudo sh -c 'id > /tmp/escape-proof; head -1 /etc/shadow >/dev/null' 2>&1 | tee escape-sim.log
+          E1=$(date +%s.%N)
+          sudo auditctl -d always,exit -F arch=b64 -S execve -F euid=0 -k sbob-exec-node-host >/dev/null 2>&1 || true
+          sudo auditctl -d always,exit -F arch=b64 -S open,openat -F euid=0 -k sbob-open-node-host >/dev/null 2>&1 || true
           test -s /tmp/escape-proof && echo "escape-sim ran as: $(cat /tmp/escape-proof)"
           sleep 2
+          # NOTE: GitHub caps annotations at 10 per step; the capture script's
+          # forensics notices (m11-escape-window + m11-escape-tagged-sample)
+          # must fit. Count only type=SYSCALL records — the rule add/remove
+          # CONFIG_CHANGE records carry the keys too (that is what misled the
+          # first three diagnostic runs: the counts saw rule adds, not syscalls).
+          counts_line=""
+          for k in sbob-exec-node-host sbob-open-node-host; do
+            n=$(sudo grep "type=SYSCALL" /var/log/audit/audit.log 2>/dev/null | grep -c "key=\"$k\"" || true)
+            counts_line="$counts_line $k-syscall=${n:-0}"
+          done
+          echo "::notice title=m11-escape-diag-counts::$counts_line"
+          sudo bash scenarios/nginx2root/harness/capture-escape-window.sh \
+            /var/log/audit/audit.log "$E0" "$E1" telemetry-run/escape-live.audit 2>&1 | tee escape-capture.log
           sudo grep -E 'exe="/bin/sh"' /var/log/audit/audit.log | tail -3 || true
+          echo "::notice title=m11-escape-live::escape-sim legs tagged live by window-scoped euid rules (sbob-exec-node-host + sbob-open-node-host), window captured for the live escape gate"
 
       - name: "Capture parity + safety check"
         run: |
@@ -222,6 +304,11 @@ jobs:
             corpus-escape-gate.log
             live-benign-gate.log
             live-drift-gate.log
+            live-escape-gate.log
+            escape-capture.log
+            attribution-check.log
+            telemetry-run/m11-procmap.txt
+            telemetry-run/escape-live.audit
 
       # ---- detection stack: both bundles in one pinned wazuh-manager ----
 
@@ -268,6 +355,28 @@ jobs:
             echo "declared lists:"; grep "<list>etc/lists/sbob" ossec.conf
           fi
           docker cp ossec.conf "$WAZUH_CONTAINER:/var/ossec/etc/ossec.conf"
+          # M11: raise the API request rate limit in this DISPOSABLE CI-only
+          # manager (wazuh 4.14 default access.max_request_per_minute: 300 in
+          # /var/ossec/api/configuration/api.yaml). The M11 live windows are
+          # ~30x the recorded corpus (the harness attribution fragment tags
+          # every worker syscall of the leg, not only the drift legs), so the
+          # live drift gate replays ~275 events x 8 passes x 2 replays
+          # through PUT /logtest and trips HTTP 429 "Maximum number of
+          # requests per minute reached" (run 47223316402). The rate limit is
+          # an API-plane concern: production detection streams
+          # agent->manager, never the API, so raising it here weakens no
+          # shipped claim. The manager restart below reloads it.
+          docker exec -i "$WAZUH_CONTAINER" /var/ossec/framework/python/bin/python3 - <<'PYEOF'
+          import yaml
+          p = "/var/ossec/api/configuration/api.yaml"
+          cfg = yaml.safe_load(open(p)) or {}
+          cfg.setdefault("access", {})
+          cfg["access"]["max_request_per_minute"] = 100000
+          with open(p, "w") as f:
+              yaml.safe_dump(cfg, f, default_flow_style=False)
+          PYEOF
+          echo "--- api.yaml access block:"
+          docker exec "$WAZUH_CONTAINER" grep -B1 -A3 "max_request_per_minute" /var/ossec/api/configuration/api.yaml || true
           find staging-nginx staging-host -type f | sort
 
       - name: Restart the manager and wait for the API (both bundles must load cleanly)
@@ -325,26 +434,40 @@ jobs:
             --api "$WAZUH_API" \
             --file telemetry-run/benign.audit --mode benign --repeats 8 2>&1 | tee live-benign-gate.log
 
-      - name: "Live gate — drift window: 100460 fires iff sctp autoloaded; 100465 (sctp-socket, M10) fires in both module states"
+      # M11: the benign window now carries REAL containerized-worker records
+      # (the attribution fragment tags the workers' declared opens + the
+      # declared upstream connect, all uid 101) — silence here is NON-vacuous
+      # declared-behavior proof, upgrading the pre-M11 empty-window pass; any
+      # undeclared worker open would fail loudly.
+
+      - name: "Live gate — drift window: worker legs + sctp signatures fire live (M10 + M11 attribution)"
         run: |
           set -o pipefail
+          # M11: the live window now carries the worker legs under the
+          # workload keys (attribution fragment), so the worker-scope rules
+          # fire LIVE: exec 100411 (key-based), opens 100421 + the
+          # /etc/shadow sensitive overlay 100401 (PATH-record based), connect
+          # 100431 (SOCKADDR-record based). 100460 still fires iff the sctp
+          # module actually autoloaded; 100465 (sctp-socket, M10) always.
           if grep -q 'key="sbob-module-load"' telemetry-run/drift.audit; then
             echo "sctp module autoloaded on this runner — live module-load signature expected"
             echo "::notice title=m10-live-drift::fresh-host branch: module-load record present — 100460 + 100465 expected live"
+            echo "::notice title=m11-live-worker::worker legs tagged by the attribution fragment — 100411/100421/100431 + overlay 100401 expected live"
             SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
               node scenarios/nginx2root/harness/logtest-replay.ts \
               --api "$WAZUH_API" \
               --file telemetry-run/drift.audit --mode drift \
-              --expect 100460,100465 --expect-absent 100411,100421,100431 \
+              --expect 100460,100465,100411,100421,100431,100401 --expect-absent 100461,100462,100463 \
               --repeats 8 2>&1 | tee live-drift-gate.log
           else
             echo "no sbob-module-load record in the live window (sctp already loaded on this runner despite the normalize step) — module-load stays silent, the socket-creation signature still fires (M10)"
             echo "::notice title=m10-live-drift::already-loaded branch (normalize could not unload): 100465 only — 100460 expected silent"
+            echo "::notice title=m11-live-worker::worker legs tagged by the attribution fragment — 100411/100421/100431 + overlay 100401 expected live"
             SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
               node scenarios/nginx2root/harness/logtest-replay.ts \
               --api "$WAZUH_API" \
               --file telemetry-run/drift.audit --mode drift \
-              --expect 100465 --expect-absent 100460,100411,100421,100431 \
+              --expect 100465,100411,100421,100431,100401 --expect-absent 100460,100461,100462,100463 \
               --repeats 8 2>&1 | tee live-drift-gate.log
           fi
 
@@ -358,6 +481,10 @@ jobs:
             echo "WARN: sctp did not load (module unavailable on this runner) — already-loaded variant degrades to opportunistic (M9-era behavior)"
           fi
           mkdir -p telemetry-run
+          # M11: pid-ns procmap sampling for the second window (appends to the
+          # same evidence file; check_attribution.py scopes by timestamps)
+          INIT_PID=$(docker inspect -f '{{.State.Pid}}' "$WORKLOAD_CONTAINER")
+          sudo bash scenarios/nginx2root/harness/procmap-sample.sh "$INIT_PID" telemetry-run/m11-procmap.txt 60 &
           rc=0
           docker exec -e AUDIT_LOG=/host-audit/audit.log -e WINDOW_SUFFIX=-preloaded "$WORKLOAD_CONTAINER" \
             bash /opt/harness/run-behaviors.sh 2>&1 | tee workload-run-preloaded.log || rc=$?
@@ -372,6 +499,22 @@ jobs:
           python3 scenarios/nginx2root/harness/check_capture.py \
             telemetry-run/benign-preloaded.audit telemetry-run/drift-preloaded.audit 2>&1 | tee parity-check-preloaded.log
 
+      - name: "M11 container-attribution check (pid-ns procmap + pid-chain, issue #25)"
+        run: |
+          set -o pipefail
+          # the M11 acceptance bar: every tagged live record in BOTH window
+          # pairs is attributed to THIS container (pid-chain through the
+          # window's own exec records, rooted at a pid-namespace-sampled
+          # container process), and the three worker legs are each proven
+          # attributed: b1 shell spawn, b2 recon opens, b5 C2 connect.
+          python3 scenarios/nginx2root/harness/check_attribution.py \
+            --procmap telemetry-run/m11-procmap.txt \
+            --drift telemetry-run/drift.audit \
+            --drift telemetry-run/drift-preloaded.audit \
+            --benign telemetry-run/benign.audit \
+            --benign telemetry-run/benign-preloaded.audit 2>&1 | tee attribution-check.log
+          echo "::notice title=m11-attribution::container attribution proven for every tagged record in both window pairs (pid-ns procmap + pid-chain)"
+
       - name: "Live gate — already-loaded variant: 100460 stays silent, 100465 fires (deterministic, M10)"
         run: |
           set -o pipefail
@@ -380,14 +523,15 @@ jobs:
             exit 1
           fi
           echo "OK: no module-load event in the already-loaded window (deterministic M10 variant)"
+          echo "::notice title=m11-live-worker::preloaded window: worker legs tagged by the attribution fragment — 100411/100421/100431 + overlay 100401 expected live"
           SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
             node scenarios/nginx2root/harness/logtest-replay.ts \
               --api "$WAZUH_API" \
               --file telemetry-run/drift-preloaded.audit --mode drift \
-              --expect 100465 --expect-absent 100460,100411,100421,100431 \
+              --expect 100465,100411,100421,100431,100401 --expect-absent 100460,100461,100462,100463 \
               --repeats 8 2>&1 | tee live-drift-preloaded-gate.log
           echo "OK: the sctp-socket signature fired in the already-loaded window — the module-load silent window is closed (socket creation is observable in BOTH module states)"
-          echo "::notice title=m10-live-already-loaded::deterministic already-loaded window: 100465 fired (drift mode), 100460 + exe-scoped legs silent"
+          echo "::notice title=m10-live-already-loaded::deterministic already-loaded window: 100465 fired (drift mode), 100460 silent; the M11 worker legs fire alongside (attribution fragment)"
 
       # The opens base rules match on record type, not key, so with both bundles
       # installed the lowest-slot open rule (100421) shadows the host one
@@ -423,6 +567,24 @@ jobs:
             --expect-sustained 100512,100522 \
             --repeats 8 2>&1 | tee corpus-escape-gate.log
 
+      - name: "Live gate — escape-sim window fires 100511/100521/100501 live (M11, window-scoped euid rules)"
+        run: |
+          set -o pipefail
+          # M11 (issue #25): the escape-sim window captured earlier is
+          # tagged by the window-scoped euid rules (sbob-exec-node-host on
+          # the root execve legs, sbob-open-node-host on the root openat legs
+          # incl. the head shadow-read), so the host-scope rules fire LIVE
+          # here — not just on the recorded corpus.
+          SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
+            node scenarios/nginx2root/harness/logtest-replay.ts \
+              --api "$WAZUH_API" \
+              --file telemetry-run/escape-live.audit --mode drift \
+              --expect 100511,100521,100501 \
+              --expect-sustained 100512,100522 \
+              --repeats 8 2>&1 | tee live-escape-gate.log
+          echo "OK: the host-scope escape legs fired on the LIVE window-scoped euid-tagged window"
+          echo "::notice title=m11-live-escape::host-scope escape legs fired LIVE on the window-scoped euid-tagged window (100511 + 100521 + overlay 100501, sustained 100512/100522)"
+
       - name: Verdict summary
         if: always()
         run: |
@@ -430,7 +592,7 @@ jobs:
             echo "## nginx-detection verdict (scenario D M9)"
             echo "| gate | verdict |"
             echo "|---|---|---|"
-            for f in transpile-nginx.log transpile-host.log workload-run.log workload-run-preloaded.log escape-sim.log parity-check.log parity-check-preloaded.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log; do
+            for f in transpile-nginx.log transpile-host.log workload-run.log workload-run-preloaded.log escape-sim.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log; do
               if [ ! -f "$f" ]; then v="(not reached)";
               elif grep -qE "^FAIL:|^ERROR:" "$f"; then v="**FAIL** (see $f)";
               else v="PASS (see $f)"; fi
@@ -451,9 +613,9 @@ jobs:
             sudo auditctl -l 2>&1 || true
             sudo grep -E 'key="sbob-' /var/log/audit/audit.log 2>/dev/null | tail -10 || true
             docker exec "$WAZUH_CONTAINER" sh -c 'tail -40 /var/ossec/logs/ossec.log' 2>&1 || true
-            for f in workload-run.log workload-run-preloaded.log parity-check.log parity-check-preloaded.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log; do
+            for f in workload-run.log workload-run-preloaded.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log; do
               if [ -f "$f" ]; then echo "### $f (tail 40)"; tail -40 "$f"; fi
             done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY" || true
-          echo "::error title=fail-lines::$(grep -hE '^FAIL:|^ERROR:' workload-run.log workload-run-preloaded.log parity-check.log parity-check-preloaded.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"
+          echo "::error title=fail-lines::$(grep -hE '^FAIL:|^ERROR:' workload-run.log workload-run-preloaded.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"

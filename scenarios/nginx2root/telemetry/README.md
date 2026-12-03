@@ -16,3 +16,13 @@ socket record, so rule 100465 is asserted ABSENT on the corpus replay (honest
 recorded-vs-live boundary) and proven LIVE in both sctp module states by the
 lane's live gates. Per-run captured windows (which do carry
 `key="sbob-sctp-socket"`) land in the `nginx2root-telemetry` CI artifact.
+
+M11 note: the recorded corpus also predates the harness container-attribution
+fragment (euid-scoped, no exe filter, issue #25) — its windows carry the
+workload keys on exe="/usr/sbin/nginx" records (the corpus's synthetic shape),
+while the LIVE captured windows carry the same keys on the real post-RCE leg
+processes (setpriv/sh/python3, uid 101) plus, since M11, the containerized
+workers' declared benign opens. Per-run live artifacts additionally include
+the pid-namespace procmap (`m11-procmap.txt`) and the exe-tagged escape window
+(`escape-live.audit`); the live attribution proof is
+`harness/check_attribution.py` (see docs/nginx2root/container-attribution.md).

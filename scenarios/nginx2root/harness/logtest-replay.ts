@@ -184,16 +184,33 @@ async function putLog(
   // Transfer-Encoding: chunked on a reused keep-alive socket, which the
   // 4.14 API rejects with HTTP 400 "RequestBody is required"
   const body = JSON.stringify(payload);
-  const reply = await requestRaw(
-    `${api}/logtest`,
-    "PUT",
-    { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json", "Content-Length": String(body.length) },
-    body,
-  );
-  if (reply.status !== 200) {
-    throw new Error(`PUT /logtest failed (HTTP ${reply.status}): ${reply.body.slice(0, 200)}`);
+  // wazuh 4.14 API rate limit (access.max_request_per_minute, default 300,
+  // HTTP 429 "Maximum number of requests per minute reached"): the M11 live
+  // windows are ~30x the recorded corpus (the harness attribution fragment
+  // tags every worker syscall of the leg, not only the drift legs), so the
+  // live drift gate replays ~275 events x 8 passes x 2 replays through
+  // PUT /logtest and hit 429 mid-replay (run 47223316402). The lane raises
+  // the limit in the disposable CI manager; this backoff is belt-and-braces
+  // so a throttled replay waits out the window instead of failing the gate.
+  // A 429 is a REJECTION (the request was not processed), so retrying is
+  // semantically clean.
+  for (let attempt = 1; ; attempt++) {
+    const reply = await requestRaw(
+      `${api}/logtest`,
+      "PUT",
+      { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json", "Content-Length": String(body.length) },
+      body,
+    );
+    if (reply.status === 429 && attempt < 5) {
+      console.error(`[replay] API rate limit (429) on attempt ${attempt} — waiting 65s and continuing`);
+      await new Promise((resolve) => setTimeout(resolve, 65000));
+      continue;
+    }
+    if (reply.status !== 200) {
+      throw new Error(`PUT /logtest failed (HTTP ${reply.status}): ${reply.body.slice(0, 200)}`);
+    }
+    return JSON.parse(reply.body);
   }
-  return JSON.parse(reply.body);
 }
 
 async function closeSession(api: string, jwt: string, sessionToken: string): Promise<void> {
@@ -212,6 +229,7 @@ async function closeSession(api: string, jwt: string, sessionToken: string): Pro
 export interface ReplayResult {
   ruleIds: string[];
   alertRuleIds: string[];
+  alerting: string[];
   lineCount: number;
   sessionToken: string | null;
 }
@@ -224,15 +242,19 @@ export async function replayCorpus(
   let token: string | null = null;
   const ruleIds: string[] = [];
   const alertRuleIds: string[] = [];
+  const alerting: string[] = [];
   for (const log of lines) {
     const resp = await putLog(api, jwt, log, token);
     const t = extractToken(resp);
     if (t !== null) token = t;
     const id = extractRuleId(resp);
     if (id !== null) ruleIds.push(id);
-    if (isAlert(resp) && id !== null) alertRuleIds.push(id);
+    if (isAlert(resp) && id !== null) {
+      alertRuleIds.push(id);
+      alerting.push(`${id} <- ${log}`);
+    }
   }
-  return { ruleIds, alertRuleIds, lineCount: lines.length, sessionToken: token };
+  return { ruleIds, alertRuleIds, alerting, lineCount: lines.length, sessionToken: token };
 }
 
 export function repeatLines(lines: readonly string[], repeats: number): string[] {
@@ -361,6 +383,17 @@ async function main(): Promise<number> {
         `FAIL: benign telemetry generated alerts (${uniqueAlerts.join(", ")}) — the capture window contains drift`,
       );
       console.error(`      all matched rule ids: ${[...new Set(res.ruleIds)].join(", ")}`);
+      // diagnostics: WHICH window line fired each alert (annotation-visible)
+      const shown = [...new Set(res.alerting)].slice(0, 5);
+      for (const a of shown) {
+        console.error(`      alerting line: ${a.slice(0, 200)}`);
+      }
+      console.error(
+        `::error title=m11-benign-alerts::benign window fired ${uniqueAlerts.join(", ")} — first alerting lines: ${shown
+          .map((a) => a.slice(0, 120))
+          .join(" || ")
+          .slice(0, 900)}`,
+      );
       return 1;
     }
     console.log(
