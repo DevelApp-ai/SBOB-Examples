@@ -79,23 +79,29 @@ or loopback (parity checker + TDS §4).
 ## Run evidence
 
 <!-- STAMP: recorded from the lane's fully green run
-     https://github.com/DevelApp-ai/SBOB-Examples/actions/runs/44834477759
-     (nginx-detection):
+     https://github.com/DevelApp-ai/SBOB-Examples/actions/runs/47067163973
+     (nginx-detection, PR #30 — M10 increment 2, FIRST-RUN green):
 | gate | verdict | detail |
 |------|---------|--------|
-| workload capture + parity/safety | PASS | b1/b5 side effects present, benign drift-free, loopback-only sockets |
+| workload capture + parity/safety | PASS | b1/b5 side effects present, benign drift-free, loopback-only sockets; keyed `sbob-sctp-socket` record present in every drift window (run-behaviors M10 pre-check) |
 | corpus-benign | PASS | nginx-benign.audit ×8 one session: zero alerts |
-| corpus-drift (worker) | PASS | 100411 + 100421 + 100431 + overlay 100401 + host module-load 100460 all fired; sustained 100412/100422/100432 fired on the ×8 session replay |
-| live gates | PASS | live drift window fired 100460 LIVE — the sctp module autoloaded on this runner (first SCTP socket); exe-scoped worker legs correctly absent (delta-7 analog); benign live silent |
+| corpus-drift (worker) | PASS | 100411 + 100421 + 100431 + overlay 100401 + host module-load 100460 all fired; sustained 100412/100422/100432 fired; 100465 honestly absent (the recorded M9 corpus predates the sctp-socket key) |
+| live gates (fresh-host window) | PASS | 100465 fired LIVE (socket-creation signature, worker-attributed uid 101 — the first node-side live capture of a containerized process's syscall in this scenario); 100460 iff the sctp autoload happened on the runner (branch recorded via the m10-live-drift notice annotation) |
+| live gates (already-loaded window, deterministic) | PASS | 100460 silent (no module-load event exists), 100465 fired ALONE — the M10 silent window is closed; exe-scoped worker legs correctly absent (delta-7 analog); benign live silent |
 | corpus-escape (host, host-only ruleset) | PASS | 100511 + 100521 + overlay 100501 fired; sustained 100512/100522 fired |
 
 Recorded lane finding: with both bundles installed, the opens base rules match
 on record type (not key), so the lowest-slot open rule shadowed the host one —
 the escape gate therefore runs against the host-only ruleset (production
 shape: one workload's rules per agent group). Lane iterations recorded:
-44833195857 / 44833913061 (that shadowing, then the flattened sbob_* rule
-filename in the swap). Local pre-push proof: both workloads transpile at pin
-4bf2eb1d with the expected rule ids; harness scripts syntax-checked. -->
+44833195857 / 44833913061 (shadowing, then the flattened sbob_* rule
+filename in the swap) / 44834477759 (M9 fully green incl. live 100460) /
+47067163973 (M10 increment 2, first-run green). Local pre-push proof: both
+workloads transpile at pin d9604a73 with the expected rule ids incl. 100465;
+harness scripts syntax-checked; selector + checker proven against synthetic
+sctp-socket records (positive, wrong-uid negative, committed-corpus
+regression). -->
+
 
 Lane artifacts on every run: `nginx2root-telemetry` (transpile logs, build
 log, workload run log, escape-sim log, parity check, captured windows, gate
