@@ -136,7 +136,11 @@ echo "[harness] AF_UNIX connect events filtered from the windows (local namespac
 # canonical zero-padded spelling at capture: address and port are preserved
 # byte-for-byte, only the non-semantic padding is rewritten. The
 # pre-normalization spellings are echoed below as evidence.
-pre_saddrs=$(grep -hio 'saddr=[0-9a-f]*' "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit" 2>/dev/null | sort -u | tr '\n' ' ' || true)
+# NOTE (run 47220911318): enriched records carry a bare SADDR= token in the
+# audisp suffix (SADDR={ saddr_fam=... }) — a zero-length-hex match under
+# the old 'saddr=[0-9a-f]*' pattern. Require at least one hex char so the
+# evidence lists real sockaddrs only.
+pre_saddrs=$(grep -hEio 'saddr=[0-9a-f]+' "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit" 2>/dev/null | sort -u | tr '\n' ' ' || true)
 echo "[harness] AF_INET saddr spellings pre-normalization: ${pre_saddrs:-none}"
 echo "::notice title=m11-saddr-spellings::AF_INET saddr spellings captured pre-normalization (sin_zero padding finding, run 47207091721): ${pre_saddrs:-none}"
 normalize_saddr() { # $1 = window file
@@ -210,7 +214,14 @@ grep -q 'key="sbob-connect-nginx-worker"' "$OUT/drift$SUFFIX.audit" 2>/dev/null 
 # any saddr spelling that survives non-canonical (garbage padding, lowercase
 # hex, truncated form) fails here too.
 for f in "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit"; do
-  bad=$(grep -io 'saddr=[0-9a-f]*' "$f" | grep -vix -e 'saddr=02001F900A6064280000000000000000' -e 'saddr=0200115E7F0000010000000000000000' || true)
+  # run 47220911318: the enriched-record suffix (SADDR={ saddr_fam=... })
+  # made the old zero-length 'saddr=[0-9a-f]*' pattern extract the bare
+  # SADDR= token, which the exact-match whitelist below flagged as a
+  # non-stand-in address with an EMPTY value in both windows. The pattern
+  # must require at least one hex char: the enriched token carries none,
+  # and the real (normalized) values are exact-matched against the
+  # whitelist below.
+  bad=$(grep -Eio 'saddr=[0-9a-f]+' "$f" | grep -vix -e 'saddr=02001F900A6064280000000000000000' -e 'saddr=0200115E7F0000010000000000000000' || true)
   if [ -n "$bad" ]; then
     echo "FAIL: non-stand-in socket address in $f: $bad"
     echo "::notice title=m11-safety-saddr::non-canonical saddr values in $(basename "$f"): $(printf '%s' "$bad" | tr '\n' ' ' | cut -c1-400)"
@@ -239,3 +250,4 @@ fi
 echo "[harness] benign window:"; cat "$OUT/benign$SUFFIX.audit"
 echo "[harness] drift window:"; cat "$OUT/drift$SUFFIX.audit"
 echo "PASS: capture pre-checks (b1/b5 side effects present, benign drift-free, loopback-only)"
+
