@@ -33,9 +33,17 @@ awk -v t0="$E0" -v t1="$E1" '
     for (i = 3; i <= NF; i++) {
       if (uid == "" && $i ~ /^uid=/) { uid = substr($i, 5) }
     }
-    # host-scope legs: exe-scoped keys attributed to the HOST root (uid 0)
+    # host-scope legs: gate on the KEYS alone. The keys are emitted only by
+    # the harness fragment exe+euid-scoped rules (exe=/usr/bin/sudo +
+    # euid=0 / exe=/usr/bin/head + euid=0), so the rule scope IS the
+    # attribution. A uid gate on the record is deliberately NOT applied:
+    # for the sudo leg the kernel can attribute the setuid-transition
+    # execve to the pre-su REAL uid (1001) while the rule matched on euid
+    # (run 47201875828: the tagged record exists in the log; the old
+    # uid=="0" gate dropped it) — the tagged key is the proof, the record
+    # uid is not.
     if (tsv >= t0 + 0 && tsv <= t1 + 0) {
-      if ((/key="sbob-exec-node-host"/ || /key="sbob-open-node-host"/) && uid == "0") printing = 1
+      if (/key="sbob-exec-node-host"/ || /key="sbob-open-node-host"/) printing = 1
     }
     if (printing) print
     next
@@ -49,6 +57,17 @@ awk -v t0="$E0" -v t1="$E1" '
 
 echo "[escape] records: $(wc -l < "$OUT")"
 echo "[escape] key histogram: $(grep -o 'key="sbob-[a-z0-9-]*"' "$OUT" | sort | uniq -c | tr '\n' ' ')"
+
+# forensics (annotations are the only CI surface readable without log
+# download): bounds + captured record count + the raw tagged records with
+# their timestamp/uid/exe/comm, so the live record shape is documented on
+# every run — red or green (introduced while chasing the run-47201875828
+# empty-window failure: the diag counts proved both legs tag, yet the
+# captured window came back empty).
+echo "::notice title=m11-escape-window::bounds=[$E0,$E1] records=$(wc -l < "$OUT") histogram=$(grep -o 'key="sbob-[a-z0-9-]*"' "$OUT" | sort | uniq -c | tr '\n' ' ')"
+grep -E 'key="sbob-(exec|open)-node-host"' "$AUDIT_LOG" 2>/dev/null | tail -3 | cut -c1-290 | sed 's/::/ ; /g' | while IFS= read -r ln; do
+  echo "::notice title=m11-escape-tagged-sample::$ln"
+done || true
 
 fail=0
 # the escape-sim shell-spawn leg: the sudo->sh execve must be tagged live
