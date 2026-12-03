@@ -59,6 +59,19 @@ awk -v t0="$E0" -v t1="$E1" '
   $1 == "type=SYSCALL" { printing = 0 }
 ' "$AUDIT_LOG" > "$OUT"
 
+# audisp enrichment strip (M11, run 47222438165 finding): the runner auditd
+# appends a control-char-separated interpreted-fields suffix to every record
+# (\x1dSADDR={ ... }, ARCH=, UID="name" ...). The shipped Wazuh auditd
+# decoder family does not strip it — on the SOCKADDR record it swallowed the
+# suffix into the extracted srcip and the DECLARED peer fired connect-drift
+# (100431) on a benign window. The escape window is replayed through the
+# same shipped decoder family (live escape gate), so it is normalized to the
+# raw record shape here, same as the workload windows.
+awk '{
+  i = index($0, sprintf("%c", 29))
+  if (i > 0) print substr($0, 1, i - 1); else print
+}' "$OUT" > "$OUT.enr" && mv "$OUT.enr" "$OUT"
+
 echo "[escape] records: $(wc -l < "$OUT")"
 echo "[escape] key histogram: $(grep -o 'key="sbob-[a-z0-9-]*"' "$OUT" | sort | uniq -c | tr '\n' ' ')"
 

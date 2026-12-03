@@ -143,19 +143,35 @@ echo "[harness] AF_UNIX connect events filtered from the windows (local namespac
 pre_saddrs=$(grep -hEio 'saddr=[0-9a-f]+' "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit" 2>/dev/null | sort -u | tr '\n' ' ' || true)
 echo "[harness] AF_INET saddr spellings pre-normalization: ${pre_saddrs:-none}"
 echo "::notice title=m11-saddr-spellings::AF_INET saddr spellings captured pre-normalization (sin_zero padding finding, run 47207091721): ${pre_saddrs:-none}"
-normalize_saddr() { # $1 = window file
-  # case-robust: field-name spelling variants (saddr=/SADDR=/Saddr= — the
-  # runner emits at least one uppercase-field variant, run 47210270947) and
-  # lowercase hex are normalized to the lowercase-field uppercase-hex
-  # canonical spelling (a variant spelling is invisible to every
-  # case-sensitive grep and can fire connect-drift on a silent window), then
-  # any AF_INET sockaddr whose first 16 hex chars are the declared upstream
-  # or the C2 stand-in is rewritten to the canonical zero-padded 32-hex
-  # spelling. Non-hex or non-peer spellings are left for the safety loop to
-  # fail on loudly.
+normalize_window() { # $1 = window file
+  # two canonicalizations, both M11 live findings:
+  #
+  # 1. audisp enrichment strip (run 47222438165): the runner auditd enriches
+  #    every record with a control-char-separated interpreted-fields suffix
+  #    (\x1dSADDR={ saddr_fam=... }, ARCH=, UID="name" ...). The shipped
+  #    Wazuh auditd decoder family does not strip that suffix, so the
+  #    SOCKADDR decoder swallowed it into the extracted srcip and the
+  #    DECLARED upstream connect (10.96.100.40:8080, an egress CDB key in
+  #    BOTH spellings) fired connect-drift 100431 + sustained 100432 on the
+  #    BENIGN window — while the recorded corpus, whose records are raw
+  #    (same saddr spelling), stays silent. The suffix is a runner-side
+  #    userspace rendering, not kernel truth; windows are normalized to the
+  #    raw record shape (the corpus shape, and the shape the shipped
+  #    decoders are written against).
+  # 2. case-robust saddr spelling: field-name spelling variants
+  #    (saddr=/SADDR=/Saddr= — the runner emits at least one uppercase-field
+  #    variant, run 47210270947) and lowercase hex are normalized to the
+  #    lowercase-field uppercase-hex canonical spelling (a variant spelling
+  #    is invisible to every case-sensitive grep and can fire connect-drift
+  #    on a silent window), then any AF_INET sockaddr whose first 16 hex
+  #    chars are the declared upstream or the C2 stand-in is rewritten to
+  #    the canonical zero-padded 32-hex spelling. Non-hex or non-peer
+  #    spellings are left for the safety loop to fail on loudly.
   awk '
     {
       line = $0
+      i = index(line, sprintf("%c", 29))
+      if (i > 0) line = substr(line, 1, i - 1)
       out = ""
       while (match(line, /[sS][aA][dD][dD][rR]=[0-9A-Fa-f]+/)) {
         out = out substr(line, 1, RSTART - 1) "saddr=" toupper(substr(line, RSTART + 6, RLENGTH - 6))
@@ -168,9 +184,9 @@ normalize_saddr() { # $1 = window file
     }
   ' "$1" > "$1.norm" && mv "$1.norm" "$1"
 }
-normalize_saddr "$OUT/benign$SUFFIX.audit"
-normalize_saddr "$OUT/drift$SUFFIX.audit"
-echo "[harness] AF_INET sockaddrs normalized to the canonical zero-padded CDB spelling (address and port untouched, padding bytes are non-semantic)"
+normalize_window "$OUT/benign$SUFFIX.audit"
+normalize_window "$OUT/drift$SUFFIX.audit"
+echo "[harness] windows normalized to raw record shape + canonical zero-padded CDB saddr spelling (audisp enrichment stripped, address and port untouched, padding bytes are non-semantic)"
 
 echo "[harness] --- side effects (behaviors really executed) ---"
 ls -la /var/tmp/.pwned 2>&1 || true
