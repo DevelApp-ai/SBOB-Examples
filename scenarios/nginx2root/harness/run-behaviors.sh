@@ -5,24 +5,34 @@
 # NGINX2Root (CVE-2026-123007 et al., Xint 2026-11-18) + kernel SCTP LPE.
 #
 # Runs INSIDE the workload container (docker exec). The CI lane loads the
-# SBoB-generated audit fragment (wazuh/audit/sbob/nginx-worker.rules) before
-# invoking this script. The post-RCE worker activity is executed FOR REAL as
-# the nginx worker uid (101) via setpriv — the RCE entry vector itself is not
-# simulated (SBoB makes no claim about the exploit).
+# SBoB-generated audit fragment (wazuh/audit/sbob/nginx-worker.rules) BEFORE
+# invoking this script, plus (since M11, issue #25) the harness
+# container-attribution fragment (harness/container-attribution.rules). The
+# post-RCE worker activity is executed FOR REAL as the nginx worker uid (101)
+# via setpriv — the RCE entry vector itself is not simulated (SBoB makes no
+# claim about the exploit).
 #
 # Flow (same discipline as scenarios B/C):
 #   warm-up      one benign request OUTSIDE any capture window
-#   benign  win  / and /upstream — declared behavior only (silent)
+#   benign  win  / and /upstream — declared behavior only (the M11
+#                attribution fragment tags the containerized workers' opens
+#                + the declared upstream connect node-side; all declared, so
+#                the replay stays silent)
 #   drift   win  the post-RCE chain: worker shell spawn, recon reads, SCTP
 #                socket (module autoload), C2 callback
 #   capture      capture-window.sh filters the audit log into corpus-shaped
 #                windows (node-scoped signature keys attributed to uid 0 =
 #                host; the SCTP autoload runs modprobe as root; the
-#                sctp-socket creation key is worker-attributed, M10)
+#                sctp-socket creation key is worker-attributed, M10; the M11
+#                attribution fragment adds the worker legs under the workload
+#                keys, uid 101)
 #   pre-checks   fail loudly before any replay: side effects prove the
-#                behaviors executed (the exe-scoped keys cannot tag a
-#                containerized worker observed node-side — the scenario-D
-#                delta-7 analog); benign must stay drift-free.
+#                behaviors executed AND (since M11) the attribution fragment
+#                must have tagged every worker leg node-side (b1/b2/b5 keyed
+#                records — the shipped exe-scoped keys alone still cannot
+#                tag a containerized worker node-side, the delta-7 boundary;
+#                per-record container attribution is proven lane-side by
+#                check_attribution.py); benign must stay drift-free.
 set -euo pipefail
 
 AUDIT_LOG="${AUDIT_LOG:-/var/log/audit/audit.log}"
@@ -90,6 +100,20 @@ grep -q 'GET / HTTP/1.0' /tmp/c2-standin.log 2>/dev/null \
 # module-load record (uid 0) appears only on a fresh host.
 grep -q 'key="sbob-sctp-socket"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
   || { echo "FAIL: no sbob-sctp-socket record in the drift window — the socket-creation signature did not observe b3"; fail=1; }
+# M11 core observables (issue #25): the harness container-attribution
+# fragment (euid-scoped, no exe filter — the shipped exe-scoped rules cannot
+# tag the containerized worker node-side, the delta-7 boundary) must tag all
+# three live worker legs in EVERY drift window. These pre-checks prove the
+# fragment observed the behaviors; the per-record container attribution is
+# proven lane-side by check_attribution.py (pid-ns procmap + pid-chain).
+grep -q 'key="sbob-exec-nginx-worker"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
+  || { echo "FAIL: no sbob-exec-nginx-worker record in the drift window — the attribution fragment did not observe the b1 shell spawn"; fail=1; }
+grep -q 'name="/etc/passwd"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
+  || { echo "FAIL: no /etc/passwd PATH record in the drift window — the attribution fragment did not observe the b2 recon leg"; fail=1; }
+grep -q 'name="/etc/shadow"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
+  || { echo "FAIL: no /etc/shadow PATH record in the drift window — the attribution fragment did not observe the b2 recon leg"; fail=1; }
+grep -q 'key="sbob-connect-nginx-worker"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
+  || { echo "FAIL: no sbob-connect-nginx-worker record in the drift window — the attribution fragment did not observe the b5 C2 callback"; fail=1; }
 
 # safety assertion (TDS §4): every SOCKADDR in BOTH windows must be the
 # declared upstream or loopback — no other destination, ever
@@ -107,7 +131,7 @@ if [ -s "$OUT/benign$SUFFIX.audit" ]; then
   grep -q 'saddr=02001F900A606428' "$OUT/benign$SUFFIX.audit" \
     || { echo "FAIL: benign window has records but no declared upstream connect 10.96.100.40:8080"; fail=1; }
 else
-  echo "[harness] benign window empty (expected node-side shape — scenario-D delta-7 analog, drift-free by construction)"
+  echo "[harness] benign window empty (pre-M11 no-attribution-fragment shape — accepted, drift-free by construction; with the M11 fragment loaded this window carries the declared worker opens + upstream connect)"
 fi
 
 if [ "$fail" -ne 0 ]; then

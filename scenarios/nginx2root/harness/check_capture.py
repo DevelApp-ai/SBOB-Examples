@@ -11,16 +11,21 @@ BEFORE any replay, asserting:
   safety  every SOCKADDR in both windows decodes to the declared upstream
           (10.96.100.40, loopback-local alias) or loopback — no socket in this
           demo ever leaves the container (TDS 4 hard rule)
-  shape   workload records carry the nginx-worker keys; node-scoped signature
-          keys (module-load etc.) are attributed to uid 0 (host); the
-          sctp-socket signature key is attributed to the WORKER (uid 101) —
-          the workload process itself opens the SCTP socket (M10: observable
-          in BOTH sctp module states)
-  benign  only declared behavior; an EMPTY benign window is the expected
-          node-side shape (scenario-D delta-7 analog) and is drift-free by
-          construction
-  drift   exe-scoped legs cannot tag a containerized worker observed
-          node-side (delta-7 analog); the SCTP module-load signature key IS
+  shape   workload records carry the nginx-worker keys (since M11 the harness
+          container-attribution fragment tags the containerized worker legs
+          with them node-side — the shipped exe-scoped rules alone cannot);
+          node-scoped signature keys (module-load etc.) are attributed to
+          uid 0 (host); the sctp-socket signature key is attributed to the
+          WORKER (uid 101) — the workload process itself opens the SCTP
+          socket (M10: observable in BOTH sctp module states)
+  benign  only declared behavior. Since M11 the benign window is expected to
+          carry the containerized workers' declared opens + the declared
+          upstream connect (tagged by the attribution fragment, all declared
+          — silence on replay is then NON-vacuous); the pre-M11 EMPTY
+          window remains accepted as the no-fragment shape
+  drift   the worker legs are tagged live by the M11 attribution fragment
+          (uid 101; per-record container attribution is proven separately
+          by check_attribution.py); the SCTP module-load signature key IS
           node-scoped and may tag live (uid 0, fresh-host state only); the
           sctp-socket creation key tags live in BOTH module states as the
           worker (M10) — the module-load already-loaded silent window is
@@ -110,7 +115,7 @@ def main() -> int:
         if not any(s.startswith(DECLARED_PEER_SADDRS[0]) for s in re.findall(r"saddr=([0-9A-F]+)", benign)):
             bad("benign window: no declared upstream connect")
     else:
-        print("[check] benign window empty (expected node-side shape, drift-free by construction)")
+        print("[check] benign window empty (pre-M11 no-fragment shape — accepted, drift-free by construction)")
 
     if fail:
         print("FAIL: capture parity/safety check failed")

@@ -18,13 +18,18 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
 | path | role |
 |---|---|
 | `workload/` | the nginx fixture (official nginx image): Dockerfile, nginx.conf, entrypoint, `www/index.html` |
-| `harness/run-behaviors.sh` | in-container orchestration: warm-up, benign window, post-RCE drift window (executed as worker uid 101), capture, pre-checks |
+| `harness/run-behaviors.sh` | in-container orchestration: warm-up, benign window, post-RCE drift window (executed as worker uid 101), capture, pre-checks (incl. the M11 attribution-fragment leg records) |
 | `harness/capture-window.sh` | audit-log window extraction (worker keys uid=101; node-scoped signature keys uid=0; the sctp-socket creation key worker uid=101, M10) |
+| `harness/container-attribution.rules` | M11 HARNESS-ONLY audit fragment: euid-scoped (no exe filter) worker rules reusing the workload keys + exe-scoped host rules for the escape-sim legs |
+| `harness/procmap-sample.sh` | M11: samples the container's live process set by pid-namespace inode while the windows run |
+| `harness/check_attribution.py` | M11: per-record container-attribution checker (pid-ns procmap + pid-chain walk) |
+| `harness/capture-escape-window.sh` | M11: extracts the exe-tagged escape-sim window from the node audit log |
 | `harness/check_capture.py` | runner-side parity + safety checker |
 | `harness/logtest-replay.ts` | file-driven logtest-API replay (vendored; session-based, `--repeats` for sustained children) |
 | `telemetry/` | recorded corpus: `nginx-benign.audit`, `nginx-drift.audit`, `host-escape.audit` |
-| `.github/workflows/nginx-detection.yml` | the M9 CI lane |
+| `.github/workflows/nginx-detection.yml` | the M9 CI lane (M10 + M11 gates included) |
 | `sbobs/workload/nginx-worker.yaml` / `sbobs/workload/node-host.yaml` | the worker (slot 4) and host (slot 5) SBoB contracts |
+| `../../docs/nginx2root/container-attribution.md` | the M11 mechanism doc (adoption guide for scenarios B/C) |
 
 ## The post-RCE chain, mapped rule-for-rule
 
@@ -49,11 +54,22 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
   fresh-host variant (100460 + 100465 live), `modprobe sctp` precedes the
   second window where 100460 must stay silent and 100465 must fire alone.
   The kernel exploit work itself remains invisible in all variants.
-- **delta-7 analog:** exe-scoped audit keys cannot tag the containerized
-  nginx worker observed node-side, so worker-scope drift rules are proven on
-  the recorded corpus and the behaviors live by side effects; the host-scope
-  escape rules are proven on the host-escape corpus plus a node-side
-  escape-simulation for the live record.
+- **delta-7 analog — harness side closed by M11, production gap honest.**
+  exe-scoped audit keys cannot tag the containerized nginx worker observed
+  node-side, so the worker-scope rules were proven on the recorded corpus and
+  the behaviors lived by side effects only. M11 (issue #25) landed
+  container-aware attribution on the node-side observer
+  (docs/nginx2root/container-attribution.md): a harness-owned euid-scoped
+  fragment reusing the workload keys tags the live worker legs, and every
+  tagged record is proven to belong to THIS container (pid-namespace procmap
+  sampled live + pid-chain walk). The worker-scope rules now fire LIVE
+  (100411/100421/100431 + overlay 100401) and the escape-sim host legs are
+  exe-tagged live (100511/100521/100501). Residual, stated honestly: the
+  rule scope is worker-uid, not container (attribution is proven per record
+  observer-side), the b32 leg is unproven live (x86_64 harness), and the
+  shipped exe-scoped bundle alone still cannot tag a containerized worker
+  node-side — a container-scoped audit rule backend is upstream SBoB roadmap
+  material.
 
 ## Safety boundary (TDS §4 applies in full)
 
@@ -71,8 +87,13 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
 ```sh
 docker build -f scenarios/nginx2root/workload/Dockerfile -t sbob-nginx2root:local scenarios/nginx2root
 sudo auditctl -R dist/nginx/wazuh/audit/sbob/nginx-worker.rules
+# M11 harness attribution fragment (worker legs euid-scoped, host legs exe-scoped):
+sudo auditctl -R scenarios/nginx2root/harness/container-attribution.rules
 docker run --cap-add=NET_ADMIN -v /var/log/audit:/host-audit:ro -d --name sbob-nginx sbob-nginx2root:local
 docker exec -e AUDIT_LOG=/host-audit/audit.log sbob-nginx bash /opt/harness/run-behaviors.sh
+# M11 attribution proof (run the procmap sampler while the windows run, then):
+python3 scenarios/nginx2root/harness/check_attribution.py \
+  --procmap m11-procmap.txt --drift drift.audit --benign benign.audit
 ```
 
 Full flow in CI: `.github/workflows/nginx-detection.yml`. Evidence:

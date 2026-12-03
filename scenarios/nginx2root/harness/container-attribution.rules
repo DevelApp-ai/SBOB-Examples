@@ -1,0 +1,60 @@
+## SBOB-EXAMPLES DEMO WATERMARK — scenario D harness: container-attribution
+## audit fragment (M11, issue #25). HARNESS-ONLY: this file is NOT part of the
+## shipped SBoB bundle and is never transpiled. Demo reconstruction,
+## loopback-only stand-ins (TDS §4).
+##
+## Why it exists (the scenario-D delta-7 boundary, M9 finding 2): the shipped
+## bundle's audit fragment is exe-scoped (Mode A, -F exe=/usr/sbin/nginx), and
+## the kernel resolves a containerized task's exe against its overlay2 mount,
+## so those rules cannot tag the containerized worker from the node-side
+## observer — the worker-scope legs were proven only on the recorded corpus
+## while the live behaviors were proven by side effects (.pwned, the C2
+## stand-in's log). This fragment is the container-aware attribution layer
+## the milestone investigated; the mechanism ladder (issue #25) is:
+##
+##   cgroup rule field    mainline auditctl has NO cgroup filter field — the
+##                        lane probes this every run and records the rejection
+##   audit containerid    /proc/<pid>/audit_containerid is probed every run;
+##                        absent on the runner kernel (mainline lacks it) —
+##                        if a future runner gains it, check_attribution.py
+##                        reports contid= presence as informational
+##   LANDED: euid-scoped  no exe filter (so overlay2 paths do not matter),
+##                        worker-uid-scoped syscall rules REUSING the workload
+##                        bundle's keys — the transpiled Wazuh rules then fire
+##                        on the live records (exec drift is key-based; open /
+##                        connect drift match record type and fire regardless)
+##                        — plus OBSERVER-SIDE container attribution:
+##                        procmap-sample.sh snapshots the container's
+##                        processes by pid-namespace inode (cgroupns-private
+##                        runners hide the host cgroup path from
+##                        /proc/<pid>/cgroup) and check_attribution.py proves
+##                        every tagged record belongs to THIS container via a
+##                        pid-chain walk through the window's own exec records
+##                        rooted at a pid-namespace-sampled process.
+##
+## Honesty notes (docs/nginx2root/container-attribution.md in full):
+##   - the RULE scope is worker-uid, NOT container: on a shared node any other
+##     uid-101 process would also be tagged; the container attribution is
+##     proven per-record by the observer, not by the rule
+##   - the shipped exe-scoped bundle alone still cannot tag a containerized
+##     worker node-side; a container-scoped rule backend is upstream SBoB
+##     roadmap material, this fragment is the harness proof of what it buys
+##   - b32 (compat) legs are deliberately NOT emitted: every harness process
+##     is x86_64, so a b32 leg would be unprovable live (same honest residual
+##     as the M10 sctp-socket b32 note)
+##   - rules exist only for the lifetime of the CI job (TDS §4)
+##
+## Worker legs (the nginx worker user in the official image is uid 101):
+-a always,exit -F arch=b64 -S execve -F euid=101 -k sbob-exec-nginx-worker
+-a always,exit -F arch=b64 -S open,openat -F euid=101 -k sbob-open-nginx-worker
+-a always,exit -F arch=b64 -S connect -F euid=101 -k sbob-connect-nginx-worker
+##
+## Host legs (the escape-simulation shape). Host processes resolve exe=
+## against the node filesystem, so exe scoping works here — the same
+## attribution treatment where the mechanism allows it:
+##   - the escape-sim shell spawn runs as `sudo sh -c ...`, so the execve is
+##     performed by /usr/bin/sudo (the record's exe field, pre-exec)
+##   - the recon read runs as `head -1 /etc/shadow`, so the openat is
+##     performed by /usr/bin/head
+-a always,exit -F arch=b64 -S execve -F exe=/usr/bin/sudo -F euid=0 -k sbob-exec-node-host
+-a always,exit -F arch=b64 -S open,openat -F exe=/usr/bin/head -F euid=0 -k sbob-open-node-host
