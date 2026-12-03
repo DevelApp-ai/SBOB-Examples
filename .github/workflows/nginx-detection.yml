@@ -258,17 +258,18 @@ jobs:
           test -s /tmp/escape-proof && echo "escape-sim ran as: $(cat /tmp/escape-proof)"
           sleep 2
           rules_n=$(sudo auditctl -l 2>/dev/null | grep -c 'node-host' || true)
-          echo "::notice title=m11-escape-diag-rules::node-host rules in kernel: ${rules_n:-0}; ruleset tail: $(sudo auditctl -l 2>/dev/null | tail -8 | tr '\n' ';')"
+          rules_n=$(sudo auditctl -l 2>/dev/null | grep -c 'node-host' || true)
+          # NOTE: GitHub caps annotations at 10 per step — the capture script's
+          # forensics notices (m11-escape-window + m11-escape-tagged-sample, the
+          # decisive bounds-vs-record data) must fit inside the cap, so the diag
+          # counts are merged into one line and the sample dumps removed.
+          echo "::notice title=m11-escape-diag-rules::node-host rules in kernel: ${rules_n:-0}"
+          counts_line=""
           for k in sbob-exec-node-host sbob-open-node-host sbob-diag-exec-exe sbob-diag-exec-euid sbob-diag-open-exe sbob-diag-open-euid; do
             n=$(sudo grep -c "key=\"$k\"" /var/log/audit/audit.log 2>/dev/null || true)
-            echo "::notice title=m11-escape-diag-count::$k=${n:-0}"
+            counts_line="$counts_line $k=${n:-0}"
           done
-          sudo grep -E 'key="sbob-(exec|open)-node-host"|key="sbob-diag' /var/log/audit/audit.log 2>/dev/null | tail -6 | cut -c1-290 | sed 's/::/ ; /g' | while IFS= read -r ln; do
-            echo "::notice title=m11-escape-diag-sample::$ln"
-          done || true
-          sudo grep -E 'comm="(sudo|head)"' /var/log/audit/audit.log 2>/dev/null | grep -E 'syscall=(59|257)' | tail -4 | cut -c1-290 | sed 's/::/ ; /g' | while IFS= read -r ln; do
-            echo "::notice title=m11-escape-diag-raw::$ln"
-          done || true
+          echo "::notice title=m11-escape-diag-counts::$counts_line"
           sudo bash scenarios/nginx2root/harness/capture-escape-window.sh \
             /var/log/audit/audit.log "$E0" "$E1" telemetry-run/escape-live.audit 2>&1 | tee escape-capture.log
           sudo grep -E 'exe="/bin/sh"' /var/log/audit/audit.log | tail -3 || true

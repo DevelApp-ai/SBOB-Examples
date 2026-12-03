@@ -82,6 +82,21 @@ grep -q 'name="/etc/shadow"' "$OUT" \
 bad="$(grep -o 'saddr=[0-9A-F]*' "$OUT" | grep -v -E 'saddr=0100|saddr=02001F900A606428|saddr=0200115E7F000001' || true)"
 [ -n "$bad" ] && { echo "FAIL: non-stand-in socket address in the escape window: $bad"; fail=1; }
 
+# bounds-vs-record verdict (readable from the annotations table): for every
+# tagged node-host record in the log, its kernel timestamp and whether it
+# falls inside the capture window — the decisive comparison when the window
+# comes back empty.
+awk -v t0="$E0" -v t1="$E1" '
+  $1 == "type=SYSCALL" && /key="sbob-(exec|open)-node-host"/ {
+    ts = $2
+    sub(/^msg=audit\(/, "", ts)
+    sub(/\):$/, "", ts)
+    split(ts, p, ":")
+    inwin = (p[1] + 0 >= t0 + 0 && p[1] + 0 <= t1 + 0) ? "YES" : "NO"
+    printf "::notice title=m11-escape-fail-forensic::record ts=%s bounds=[%s,%s] in-window=%s\n", p[1], t0, t1, inwin
+  }
+' "$AUDIT_LOG" 2>/dev/null | tail -4 || true
+
 if [ "$fail" -ne 0 ]; then
   echo "[escape] window contents:"; cat "$OUT"
   echo "FAIL: escape-window capture pre-checks failed"; exit 1
