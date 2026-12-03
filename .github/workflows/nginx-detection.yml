@@ -26,6 +26,15 @@ name: nginx-detection
 #      (fresh host), then modprobe sctp + a second drift window must stay
 #      SILENT for 100460 (no module-load event exists). The socket-creation
 #      rule itself is upstream: DevelApp-ai/Software-Bill-of-Behavior#49
+#   8. M10 increment 2 (this change): the pin moves to d9604a73, which ships
+#      the sctp-socket signature (6,5) — SBoB PR #48, Software-Bill-of-Behavior
+#      issue #49. socket(AF_INET[6], *, IPPROTO_SCTP) is observable in BOTH
+#      module states, so rule 100465 (key sbob-sctp-socket, worker-attributed
+#      uid 101) gates BOTH live drift windows: it fires alongside 100460 on
+#      the fresh host and fires ALONE in the already-loaded window — the
+#      silent window is closed. The committed M9 corpus predates the key, so
+#      the corpus-drift gate asserts 100465 absent there (honest boundary:
+#      recorded corpus vs live proof).
 
 on:
   push:
@@ -45,7 +54,7 @@ permissions:
 
 env:
   SBOB_REPO: DevelApp-ai/Software-Bill-of-Behavior
-  SBOB_PIN: 4bf2eb1d2413de388c10a0c7de38026e07e46fd7
+  SBOB_PIN: d9604a7372aa3cac97283838a7181daa5a0c0226
   SBOB_REGISTRY: sbobs/registry.yaml
   WAZUH_IMAGE: wazuh/wazuh-manager:4.14.6
   WAZUH_CONTAINER: sbob-wazuh-manager-nginx
@@ -152,6 +161,7 @@ jobs:
             echo "sctp not loaded — fresh-host variant holds"
           fi
           echo "sctp module entries now: $(grep -c '^sctp ' /proc/modules || echo 0)"
+          echo "::notice title=m10-sctp-state::fresh-host variant: $(grep -c '^sctp ' /proc/modules || echo 0) sctp module entries after the normalize step"
 
       - name: Run the benign + post-RCE flows and capture the windows
         run: |
@@ -299,9 +309,13 @@ jobs:
             --file scenarios/nginx2root/telemetry/nginx-drift.audit \
             --mode drift \
             --expect 100411,100421,100431,100401,100460 \
-            --expect-absent 100402,100461,100462,100463 \
+            --expect-absent 100402,100461,100462,100463,100465 \
             --expect-sustained 100412,100422,100432 \
             --repeats 8 2>&1 | tee corpus-drift-gate.log
+          # 100465 is expected-absent here honestly: the recorded M9 corpus
+          # predates the sctp-socket (6,5) signature — its drift window has
+          # no keyed socket record. The live gates below prove 100465 live
+          # in BOTH module states.
 
       - name: "Live gate — benign telemetry silent (zero alerts)"
         run: |
@@ -311,23 +325,27 @@ jobs:
             --api "$WAZUH_API" \
             --file telemetry-run/benign.audit --mode benign --repeats 8 2>&1 | tee live-benign-gate.log
 
-      - name: "Live gate — drift window: 100460 fires iff sctp autoloaded; else sctp-already-loaded expected-silent finding"
+      - name: "Live gate — drift window: 100460 fires iff sctp autoloaded; 100465 (sctp-socket, M10) fires in both module states"
         run: |
           set -o pipefail
           if grep -q 'key="sbob-module-load"' telemetry-run/drift.audit; then
             echo "sctp module autoloaded on this runner — live module-load signature expected"
+            echo "::notice title=m10-live-drift::fresh-host branch: module-load record present — 100460 + 100465 expected live"
             SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
               node scenarios/nginx2root/harness/logtest-replay.ts \
               --api "$WAZUH_API" \
               --file telemetry-run/drift.audit --mode drift \
-              --expect 100460 --expect-absent 100411,100421,100431 \
+              --expect 100460,100465 --expect-absent 100411,100421,100431 \
               --repeats 8 2>&1 | tee live-drift-gate.log
           else
-            echo "FINDING (expected-silent variant): no sbob-module-load record in the live window — sctp already loaded (or unavailable) on this runner kernel; no module-load event exists to fire 100460. Recorded in docs/nginx2root/detection-evidence.md."
+            echo "no sbob-module-load record in the live window (sctp already loaded on this runner despite the normalize step) — module-load stays silent, the socket-creation signature still fires (M10)"
+            echo "::notice title=m10-live-drift::already-loaded branch (normalize could not unload): 100465 only — 100460 expected silent"
             SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
               node scenarios/nginx2root/harness/logtest-replay.ts \
               --api "$WAZUH_API" \
-              --file telemetry-run/drift.audit --mode benign --repeats 8 2>&1 | tee live-drift-gate.log
+              --file telemetry-run/drift.audit --mode drift \
+              --expect 100465 --expect-absent 100460,100411,100421,100431 \
+              --repeats 8 2>&1 | tee live-drift-gate.log
           fi
 
       - name: "Preload sctp (deterministic already-loaded variant) and rerun the drift window"
@@ -354,18 +372,22 @@ jobs:
           python3 scenarios/nginx2root/harness/check_capture.py \
             telemetry-run/benign-preloaded.audit telemetry-run/drift-preloaded.audit 2>&1 | tee parity-check-preloaded.log
 
-      - name: "Live gate — already-loaded variant: 100460 must stay silent (deterministic expected-silent, M10)"
+      - name: "Live gate — already-loaded variant: 100460 stays silent, 100465 fires (deterministic, M10)"
         run: |
           set -o pipefail
           if grep -q 'key="sbob-module-load"' telemetry-run/drift-preloaded.audit; then
             echo "FAIL: sbob-module-load record present in the preloaded window — sctp was NOT already loaded at capture time"
             exit 1
           fi
-          echo "OK: no module-load event in the already-loaded window (deterministic M10 variant) — the SCTP LPE precursor is invisible to the module-load signature here; socket-creation rule is upstream SBoB #49"
+          echo "OK: no module-load event in the already-loaded window (deterministic M10 variant)"
           SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
             node scenarios/nginx2root/harness/logtest-replay.ts \
               --api "$WAZUH_API" \
-              --file telemetry-run/drift-preloaded.audit --mode benign --repeats 8 2>&1 | tee live-drift-preloaded-gate.log
+              --file telemetry-run/drift-preloaded.audit --mode drift \
+              --expect 100465 --expect-absent 100460,100411,100421,100431 \
+              --repeats 8 2>&1 | tee live-drift-preloaded-gate.log
+          echo "OK: the sctp-socket signature fired in the already-loaded window — the module-load silent window is closed (socket creation is observable in BOTH module states)"
+          echo "::notice title=m10-live-already-loaded::deterministic already-loaded window: 100465 fired (drift mode), 100460 + exe-scoped legs silent"
 
       # The opens base rules match on record type, not key, so with both bundles
       # installed the lowest-slot open rule (100421) shadows the host one

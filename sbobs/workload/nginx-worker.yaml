@@ -16,7 +16,10 @@
 #     drift (the loopback stand-in is never declared).
 #   - the SCTP autoload path is host-scope: the first SCTP socket open loads
 #     the sctp kernel module — the module-load signature (node-scoped key)
-#     fires; see node-host.yaml for the host-scope SBoB.
+#     fires; since M10 the socket CREATION itself is also keyed (sctp-socket
+#     signature, SBoB (6,5) → rule 100465 here, worker-attributed), so the
+#     pivot is observable whether or not the module was already loaded. See
+#     node-host.yaml for the host-scope SBoB.
 # ---------------------------------------------------------------------------
 apiVersion: sbob.k8sstormcenter.io/v1
 kind: SoftwareBillOfBehavior

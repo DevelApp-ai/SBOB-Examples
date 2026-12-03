@@ -17,7 +17,8 @@
 #                socket (module autoload), C2 callback
 #   capture      capture-window.sh filters the audit log into corpus-shaped
 #                windows (node-scoped signature keys attributed to uid 0 =
-#                host; the SCTP autoload runs modprobe as root)
+#                host; the SCTP autoload runs modprobe as root; the
+#                sctp-socket creation key is worker-attributed, M10)
 #   pre-checks   fail loudly before any replay: side effects prove the
 #                behaviors executed (the exe-scoped keys cannot tag a
 #                containerized worker observed node-side — the scenario-D
@@ -55,9 +56,12 @@ setpriv --reuid $WORKER_UID --regid $WORKER_UID --clear-groups \
 # b2: recon reads outside the declared read paths (/etc/passwd, /etc/shadow)
 setpriv --reuid $WORKER_UID --regid $WORKER_UID --clear-groups \
   /bin/sh -c 'cat /etc/passwd >/dev/null; head -1 /etc/shadow >/dev/null' 2>/dev/null || echo "[harness] b2 recon rc=$?"
-# b3: SCTP socket — the first SCTP open autoloads the sctp kernel module
-#     (host-scope module-load signature; the exploit work itself is inside
-#     the kernel and invisible to userspace audit — recorded finding)
+# b3: SCTP socket — on a fresh host the first SCTP open autoloads the sctp
+#     kernel module (host-scope module-load signature, uid-0 modprobe); with
+#     the M10 sctp-socket signature (SBoB (6,5)) the socket CREATION itself is
+#     keyed node-side (sbob-sctp-socket, worker uid 101) — observable in BOTH
+#     module states. The exploit work itself is inside the kernel and
+#     invisible to userspace audit (recorded finding)
 setpriv --reuid $WORKER_UID --regid $WORKER_UID --clear-groups \
   python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_STREAM, 132); print("[harness] b3 sctp socket fd:", s.fileno()); s.close()' 2>&1 || echo "[harness] b3 sctp socket rc=$?"
 # b5: C2 callback to the loopback stand-in (never the real C2)
@@ -80,6 +84,12 @@ test -s /var/tmp/.pwned \
   || { echo "FAIL: b1 worker shell spawn did not execute (no /var/tmp/.pwned)"; fail=1; }
 grep -q 'GET / HTTP/1.0' /tmp/c2-standin.log 2>/dev/null \
   || { echo "FAIL: b5 C2 stand-in listener logged no callback"; fail=1; }
+# M10 core observable: the SCTP socket CREATION must be keyed node-side in
+# the drift window (worker uid 101) — this holds in BOTH sctp module states,
+# closing the module-load signature's already-loaded silent window. The
+# module-load record (uid 0) appears only on a fresh host.
+grep -q 'key="sbob-sctp-socket"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
+  || { echo "FAIL: no sbob-sctp-socket record in the drift window — the socket-creation signature did not observe b3"; fail=1; }
 
 # safety assertion (TDS §4): every SOCKADDR in BOTH windows must be the
 # declared upstream or loopback — no other destination, ever

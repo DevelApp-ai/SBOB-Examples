@@ -12,14 +12,19 @@ BEFORE any replay, asserting:
           (10.96.100.40, loopback-local alias) or loopback — no socket in this
           demo ever leaves the container (TDS 4 hard rule)
   shape   workload records carry the nginx-worker keys; node-scoped signature
-          keys (module-load etc.) are attributed to uid 0 (host)
+          keys (module-load etc.) are attributed to uid 0 (host); the
+          sctp-socket signature key is attributed to the WORKER (uid 101) —
+          the workload process itself opens the SCTP socket (M10: observable
+          in BOTH sctp module states)
   benign  only declared behavior; an EMPTY benign window is the expected
           node-side shape (scenario-D delta-7 analog) and is drift-free by
           construction
   drift   exe-scoped legs cannot tag a containerized worker observed
           node-side (delta-7 analog); the SCTP module-load signature key IS
-          node-scoped and may tag live (uid 0) — both shapes accepted, the
-          sctp-already-loaded variant is the committed expected-silent finding
+          node-scoped and may tag live (uid 0, fresh-host state only); the
+          sctp-socket creation key tags live in BOTH module states as the
+          worker (M10) — the module-load already-loaded silent window is
+          closed by the socket-creation signature
 
 Exit 0 = parity OK; exit 1 with diagnostics = fail loudly.
 
@@ -46,11 +51,18 @@ WORKLOAD_KEYS = (
     "sbob-open-nginx-worker",
     "sbob-connect-nginx-worker",
 )
+# node-scoped signature keys whose events run as the HOST (uid 0): the
+# sctp autoload modprobe is root's request_module
 SIGNATURE_KEYS = (
     "sbob-memfd",
     "sbob-module-load",
     "sbob-namespace-change",
     "sbob-process-tracing",
+)
+# node-scoped signature keys whose events run as the WORKER (uid 101): the
+# SCTP socket open is the workload's own syscall (M10 / SBoB sctp-socket (6,5))
+WORKER_SIGNATURE_KEYS = (
+    "sbob-sctp-socket",
 )
 WORKER_UID = "101"
 HOST_UID = "0"
@@ -77,13 +89,16 @@ def main() -> int:
                 bad(f"{name} window: non-stand-in socket address saddr={s}")
         for line in text.splitlines():
             if 'key="sbob-' in line and "type=SYSCALL" in line:
-                if not any(f'key="{k}"' in line for k in WORKLOAD_KEYS + SIGNATURE_KEYS):
+                if not any(f'key="{k}"' in line for k in WORKLOAD_KEYS + SIGNATURE_KEYS + WORKER_SIGNATURE_KEYS):
                     bad(f"{name} window: unknown sbob key: {line[:160]}")
                 if any(f'key="{k}"' in line for k in WORKLOAD_KEYS) and f"uid={WORKER_UID}" not in line:
                     bad(f"{name} window: workload-keyed SYSCALL not attributed to worker uid {WORKER_UID}: {line[:160]}")
                 if any(f'key="{k}"' in line for k in SIGNATURE_KEYS) and f"uid={HOST_UID}" not in line:
                     # node-scoped signature keys attribute to the host (uid 0)
                     bad(f"{name} window: signature-keyed SYSCALL not attributed to host uid {HOST_UID}: {line[:160]}")
+                if any(f'key="{k}"' in line for k in WORKER_SIGNATURE_KEYS) and f"uid={WORKER_UID}" not in line:
+                    # the sctp-socket creation signature is WORKER-attributed (M10)
+                    bad(f"{name} window: worker-signature-keyed SYSCALL not attributed to worker uid {WORKER_UID}: {line[:160]}")
 
     if benign.strip():
         for m in re.finditer(r'name="([^"]+)"', benign):
