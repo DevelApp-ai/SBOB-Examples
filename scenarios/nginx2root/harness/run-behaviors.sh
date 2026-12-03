@@ -136,20 +136,24 @@ echo "[harness] AF_UNIX connect events filtered from the windows (local namespac
 # canonical zero-padded spelling at capture: address and port are preserved
 # byte-for-byte, only the non-semantic padding is rewritten. The
 # pre-normalization spellings are echoed below as evidence.
-pre_saddrs=$(grep -ho 'saddr=[0-9A-Fa-f]*' "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit" 2>/dev/null | sort -u | tr '\n' ' ' || true)
+pre_saddrs=$(grep -hio 'saddr=[0-9a-f]*' "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit" 2>/dev/null | sort -u | tr '\n' ' ' || true)
 echo "[harness] AF_INET saddr spellings pre-normalization: ${pre_saddrs:-none}"
 echo "::notice title=m11-saddr-spellings::AF_INET saddr spellings captured pre-normalization (sin_zero padding finding, run 47207091721): ${pre_saddrs:-none}"
 normalize_saddr() { # $1 = window file
-  # case-robust: the saddr hex is uppercased first (a lowercase spelling
-  # would pass the case-insensitive safety grep but miss the uppercase CDB
-  # keys and fire connect-drift on a silent window), then any AF_INET
-  # sockaddr whose first 16 hex chars are the declared upstream or the C2
-  # stand-in is rewritten to the canonical zero-padded 32-hex spelling.
+  # case-robust: field-name spelling variants (saddr=/SADDR=/Saddr= — the
+  # runner emits at least one uppercase-field variant, run 47210270947) and
+  # lowercase hex are normalized to the lowercase-field uppercase-hex
+  # canonical spelling (a variant spelling is invisible to every
+  # case-sensitive grep and can fire connect-drift on a silent window), then
+  # any AF_INET sockaddr whose first 16 hex chars are the declared upstream
+  # or the C2 stand-in is rewritten to the canonical zero-padded 32-hex
+  # spelling. Non-hex or non-peer spellings are left for the safety loop to
+  # fail on loudly.
   awk '
     {
       line = $0
       out = ""
-      while (match(line, /saddr=[0-9A-Fa-f]+/)) {
+      while (match(line, /[sS][aA][dD][dD][rR]=[0-9A-Fa-f]+/)) {
         out = out substr(line, 1, RSTART - 1) "saddr=" toupper(substr(line, RSTART + 6, RLENGTH - 6))
         line = substr(line, RSTART + RLENGTH)
       }
@@ -207,7 +211,12 @@ grep -q 'key="sbob-connect-nginx-worker"' "$OUT/drift$SUFFIX.audit" 2>/dev/null 
 # hex, truncated form) fails here too.
 for f in "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit"; do
   bad=$(grep -io 'saddr=[0-9a-f]*' "$f" | grep -vix -e 'saddr=02001F900A6064280000000000000000' -e 'saddr=0200115E7F0000010000000000000000' || true)
-  [ -n "$bad" ] && { echo "FAIL: non-stand-in socket address in $f: $bad"; fail=1; }
+  if [ -n "$bad" ]; then
+    echo "FAIL: non-stand-in socket address in $f: $bad"
+    echo "::notice title=m11-safety-saddr::non-canonical saddr values in $(basename "$f"): $(printf '%s' "$bad" | tr '\n' ' ' | cut -c1-400)"
+    echo "::notice title=m11-saddr-lines::every saddr-bearing line in $(basename "$f"): $(grep -in 'saddr' "$f" | head -4 | tr '\n' '|' | cut -c1-800)"
+    fail=1
+  fi
 done
 
 # benign purity
