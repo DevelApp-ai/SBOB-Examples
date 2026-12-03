@@ -39,10 +39,19 @@ Evaluated in-repo during M11, per issue #25:
    ```
    Reusing the keys means the transpiled Wazuh rules fire on the live records
    (exec drift is key-based; open/connect drift match the PATH/SOCKADDR
-   record types and fire regardless of the key). The escape-sim host legs are
-   exe-scoped (`/usr/bin/sudo`, `/usr/bin/head`) because host processes
-   resolve `exe=` against the node filesystem — the same treatment where the
-   mechanism allows it.
+   record types and fire regardless of the key). The escape-sim host legs use
+   WINDOW-SCOPED euid rules (euid=0 execve / open,openat, keys
+   `sbob-exec-node-host` / `sbob-open-node-host`, loaded only between E0 and
+   E1 by the lane): exe-scoped host rules (`/usr/bin/sudo`, `/usr/bin/head`)
+   were attempted live and are INERT on this runner kernel — they load with
+   res=1 but matched zero real syscalls (diag filter-isolation runs
+   47201875828/47203508132/47204555269: exe-only rules emitted only their own
+   CONFIG_CHANGE add/remove records while euid-only rules matched 28 execve /
+   911 openat). That extends the M9 finding-2 boundary to the host vantage:
+   exe-scoped attribution is unprovable live on this runner in either
+   vantage. The landed host-leg attribution mirrors the node-scoped
+   signature-key model: the rule lifetime is the attribution boundary, so
+   every record carrying the keys is an escape-sim leg by construction.
 
 2. **Live container-process sampling** (`harness/procmap-sample.sh`): while
    the capture windows run, the lane samples the container's process set from

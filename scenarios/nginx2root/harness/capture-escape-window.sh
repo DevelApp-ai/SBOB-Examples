@@ -3,12 +3,16 @@
 # the escape-simulation window from the node audit log.
 #
 # The escape sim runs on the CI node as a benign root-shell SHAPE (post-LPE
-# host phase; the LPE itself is not simulated). Its legs are EXE-TAGGED live
-# by the harness container-attribution fragment (host processes resolve exe=
-# against the node filesystem, so exe scoping works — unlike the containerized
-# worker, where the same treatment needs the euid-scoped fragment):
-#   sbob-exec-node-host  the `sudo sh` execve (record exe=/usr/bin/sudo)
-#   sbob-open-node-host  the `head -1 /etc/shadow` recon open (exe=/usr/bin/head)
+# host phase; the LPE itself is not simulated). Since M11 (issue #25) the legs
+# are tagged live by WINDOW-SCOPED euid rules in the lane: euid=0 execve /
+# open,openat rules with the sbob-exec-node-host / sbob-open-node-host keys
+# exist only between E0 and E1, so every record carrying those keys is an
+# escape-sim leg by construction (the rule lifetime is the attribution
+# boundary, same model as the node-scoped signature keys). exe-scoped host
+# rules were attempted live and are INERT on this runner kernel — exe-only
+# rules loaded res=1 but matched zero real syscalls (diag runs
+# 47201875828/47203508132/47204555269; the first counts were misled by the
+# CONFIG_CHANGE add/remove records that also carry the keys).
 #
 # Same single-pass selector discipline as capture-window.sh (proven live on
 # the runner mawk): regex-on-$0 key checks, sub()-based timestamp parse, `+ 0`
@@ -103,4 +107,4 @@ if [ "$fail" -ne 0 ]; then
 fi
 echo "[escape] window:"
 cat "$OUT"
-echo "PASS: escape-window capture (exe-tagged host legs present, stand-in-only sockets)"
+echo "PASS: escape-window capture (window-scoped euid-tagged host legs present, stand-in-only sockets)"

@@ -34,7 +34,7 @@ attribution fragment tags the live legs and the live gates replay them:
 | C2 callback (loopback stand-in) | **100431** | 100432 (8/120s) |
 
 Host scope (slot 5), recorded corpus `host-escape.audit` — plus, since M11, the
-live escape gate replays the exe-tagged escape-sim window (same ruleset):
+live escape gate replays the window-scoped euid-tagged escape-sim window (same ruleset):
 
 | post-escape behavior (uid 0) | rule | sustained child |
 |---|---|---|
@@ -54,8 +54,8 @@ actually happened on this runner PLUS 100465 always PLUS the worker legs
 100411/100421/100431/100401 (M11 attribution fragment, container attribution
 proven per record by check_attribution.py); the deterministic already-loaded
 window (M10) must stay silent for 100460 and fire 100465 + the worker legs;
-the live escape gate replays the exe-tagged escape-sim window (100511/100521/
-100501 + sustained 100512/100522). Safety: every NETWORK SOCKADDR in every window is
+the live escape gate replays the window-scoped euid-tagged escape-sim window
+(100511/100521/100501 + sustained 100512/100522). Safety: every NETWORK SOCKADDR in every window is
 the declared upstream or loopback (parity checker + TDS §4); AF_UNIX local
 namespace IPC (e.g. the worker-uid NSS connects to /var/run/nscd/socket that
 the M11 attribution fragment surfaces) is allowed and logged — it cannot be a
@@ -92,11 +92,17 @@ network egress destination (first observed live, run 47199515904).
    pid-chain walk through the window's own exec records). The worker-scope
    rules now fire LIVE: 100411 (shell spawn), 100421 + overlay 100401
    (recon), 100431 (C2), in both sctp module states. The host-scope
-   escape-sim legs get the same treatment where the mechanism allows it —
-   host processes resolve exe= against the node filesystem, so exe-scoped
-   rules tag them live and the live escape gate replays the captured
-   exe-tagged window (100511/100521/100501 + sustained children). Tried and
-   rejected/recorded per run: mainline auditctl has no cgroup rule field
+   escape-sim legs are tagged live by WINDOW-SCOPED euid rules (loaded only
+   for the escape window; the live escape gate replays the captured window:
+   100511/100521/100501 + sustained children). exe-scoped host rules were
+   attempted live and are INERT on this runner kernel: exe-only diag rules
+   loaded res=1 but matched ZERO real syscalls across three runs
+   (47201875828/47203508132/47204555269 — they emitted only their own
+   CONFIG_CHANGE add/remove records, which also carry the keys and initially
+   misled the counts) while euid-only rules matched 28 execve / 911 openat.
+   This extends the M9 finding-2 boundary to the host vantage: exe-scoped
+   attribution is unprovable live on this runner in either vantage, an
+   honest recorded finding. Tried and rejected/recorded per run: mainline auditctl has no cgroup rule field
    (probe rejects `-F cgroup=`), and the runner kernel has no audit
    containerid (`/proc/self/audit_containerid` absent; the checker reports
    contid= fields as informational if a future runner gains them).
@@ -152,4 +158,4 @@ regression). -->
 Lane artifacts on every run: `nginx2root-telemetry` (transpile logs, build
 log, workload run logs, escape-sim + escape-capture logs, parity checks, the
 M11 attribution check + pid-namespace procmap, captured windows incl. the
-exe-tagged escape window, gate logs).
+window-scoped euid-tagged escape window, gate logs).

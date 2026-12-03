@@ -20,10 +20,10 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
 | `workload/` | the nginx fixture (official nginx image): Dockerfile, nginx.conf, entrypoint, `www/index.html` |
 | `harness/run-behaviors.sh` | in-container orchestration: warm-up, benign window, post-RCE drift window (executed as worker uid 101), capture, pre-checks (incl. the M11 attribution-fragment leg records) |
 | `harness/capture-window.sh` | audit-log window extraction (worker keys uid=101; node-scoped signature keys uid=0; the sctp-socket creation key worker uid=101, M10) |
-| `harness/container-attribution.rules` | M11 HARNESS-ONLY audit fragment: euid-scoped (no exe filter) worker rules reusing the workload keys + exe-scoped host rules for the escape-sim legs |
+| `harness/container-attribution.rules` | M11 HARNESS-ONLY audit fragment: euid-scoped (no exe filter) worker rules reusing the workload keys; the escape-sim host legs are window-scoped euid rules loaded by the lane (exe-scoped host rules proven inert live on this runner kernel) |
 | `harness/procmap-sample.sh` | M11: samples the container's live process set by pid-namespace inode while the windows run |
 | `harness/check_attribution.py` | M11: per-record container-attribution checker (pid-ns procmap + pid-chain walk) |
-| `harness/capture-escape-window.sh` | M11: extracts the exe-tagged escape-sim window from the node audit log |
+| `harness/capture-escape-window.sh` | M11: extracts the escape-sim window (window-scoped euid-tagged host legs) from the node audit log |
 | `harness/check_capture.py` | runner-side parity + safety checker |
 | `harness/logtest-replay.ts` | file-driven logtest-API replay (vendored; session-based, `--repeats` for sustained children) |
 | `telemetry/` | recorded corpus: `nginx-benign.audit`, `nginx-drift.audit`, `host-escape.audit` |
@@ -64,7 +64,10 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
   tagged record is proven to belong to THIS container (pid-namespace procmap
   sampled live + pid-chain walk). The worker-scope rules now fire LIVE
   (100411/100421/100431 + overlay 100401) and the escape-sim host legs are
-  exe-tagged live (100511/100521/100501). Residual, stated honestly: the
+  tagged live by window-scoped euid rules (100511/100521/100501); exe-scoped
+  host rules were tried live and proven inert on this runner kernel
+  (zero syscall matches, an honest finding extending the M9 overlay2
+  boundary to the host vantage). Residual, stated honestly: the
   rule scope is worker-uid, not container (attribution is proven per record
   observer-side), the b32 leg is unproven live (x86_64 harness), and the
   shipped exe-scoped bundle alone still cannot tag a containerized worker
@@ -89,7 +92,8 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
 ```sh
 docker build -f scenarios/nginx2root/workload/Dockerfile -t sbob-nginx2root:local scenarios/nginx2root
 sudo auditctl -R dist/nginx/wazuh/audit/sbob/nginx-worker.rules
-# M11 harness attribution fragment (worker legs euid-scoped, host legs exe-scoped):
+# M11 harness attribution fragment (worker legs euid-scoped; the escape-sim
+# host legs are window-scoped euid rules loaded by the lane, not this file):
 sudo auditctl -R scenarios/nginx2root/harness/container-attribution.rules
 docker run --cap-add=NET_ADMIN -v /var/log/audit:/host-audit:ro -d --name sbob-nginx sbob-nginx2root:local
 docker exec -e AUDIT_LOG=/host-audit/audit.log sbob-nginx bash /opt/harness/run-behaviors.sh

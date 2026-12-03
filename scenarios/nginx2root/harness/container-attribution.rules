@@ -49,12 +49,20 @@
 -a always,exit -F arch=b64 -S open,openat -F euid=101 -k sbob-open-nginx-worker
 -a always,exit -F arch=b64 -S connect -F euid=101 -k sbob-connect-nginx-worker
 ##
-## Host legs (the escape-simulation shape). Host processes resolve exe=
-## against the node filesystem, so exe scoping works here — the same
-## attribution treatment where the mechanism allows it:
-##   - the escape-sim shell spawn runs as `sudo sh -c ...`, so the execve is
-##     performed by /usr/bin/sudo (the record's exe field, pre-exec)
-##   - the recon read runs as `head -1 /etc/shadow`, so the openat is
-##     performed by /usr/bin/head
--a always,exit -F arch=b64 -S execve -F exe=/usr/bin/sudo -F euid=0 -k sbob-exec-node-host
--a always,exit -F arch=b64 -S open,openat -F exe=/usr/bin/head -F euid=0 -k sbob-open-node-host
+## Host legs (the escape-simulation shape) — NOT in this fragment: the lane
+## loads them window-scoped in the escape step (see .github/workflows/
+## nginx-detection.yml), because the honest mechanism for them is EUID-scoped,
+## not exe-scoped. Live finding (runs 47201875828 / 47203508132 / 47204555269,
+## diag filter-isolation rules): on this runner kernel exe= syscall filters
+## are INERT — exe-only rules loaded with res=1 and emitted their own
+## CONFIG_CHANGE add/remove records, but matched ZERO real syscalls, while
+## euid-only rules matched hundreds (28 execve / 911 openat in one window).
+## This extends the M9 finding-2 boundary (overlay2 exe resolution defeats
+## exe= filters container-side) to the host side: exe-scoped attribution is
+## unprovable live on this runner in EITHER vantage. The landed host-leg
+## attribution mirrors the node-scoped signature-key model (Mode B): euid=0
+## rules exist only for the escape window (loaded before E0, removed after
+## E1), so every sbob-exec-node-host / sbob-open-node-host record IS an
+## escape-sim leg by construction — the rule lifetime is the attribution
+## boundary, exactly like the capture window bounds for the uid-0 signature
+## keys in the worker windows.
