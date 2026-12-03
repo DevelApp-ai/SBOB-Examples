@@ -80,13 +80,17 @@ or loopback (parity checker + TDS §4).
 
 <!-- STAMP: recorded from the lane's fully green run
      https://github.com/DevelApp-ai/SBOB-Examples/actions/runs/47067163973
-     (nginx-detection, PR #30 — M10 increment 2, FIRST-RUN green):
+     (nginx-detection, PR #30 — M10 increment 2, FIRST-RUN green;
+     doc-stamp rerun also green: 47068254072, whose m10-sctp-state /
+     m10-live-drift / m10-live-already-loaded notice annotations confirm:
+     0 sctp module entries after the normalize step, fresh-host branch taken
+     with 100460 + 100465 live, already-loaded window 100465-alone):
 | gate | verdict | detail |
 |------|---------|--------|
 | workload capture + parity/safety | PASS | b1/b5 side effects present, benign drift-free, loopback-only sockets; keyed `sbob-sctp-socket` record present in every drift window (run-behaviors M10 pre-check) |
 | corpus-benign | PASS | nginx-benign.audit ×8 one session: zero alerts |
 | corpus-drift (worker) | PASS | 100411 + 100421 + 100431 + overlay 100401 + host module-load 100460 all fired; sustained 100412/100422/100432 fired; 100465 honestly absent (the recorded M9 corpus predates the sctp-socket key) |
-| live gates (fresh-host window) | PASS | 100465 fired LIVE (socket-creation signature, worker-attributed uid 101 — the first node-side live capture of a containerized process's syscall in this scenario); 100460 iff the sctp autoload happened on the runner (branch recorded via the m10-live-drift notice annotation) |
+| live gates (fresh-host window) | PASS | 100465 fired LIVE (socket-creation signature, worker-attributed uid 101 — the first node-side live capture of a containerized process's syscall in this scenario) AND 100460 fired alongside (sctp autoloaded: fresh-host branch confirmed by the m10-live-drift annotation) |
 | live gates (already-loaded window, deterministic) | PASS | 100460 silent (no module-load event exists), 100465 fired ALONE — the M10 silent window is closed; exe-scoped worker legs correctly absent (delta-7 analog); benign live silent |
 | corpus-escape (host, host-only ruleset) | PASS | 100511 + 100521 + overlay 100501 fired; sustained 100512/100522 fired |
 
