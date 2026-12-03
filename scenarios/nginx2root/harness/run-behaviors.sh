@@ -5,34 +5,33 @@
 # NGINX2Root (CVE-2026-123007 et al., Xint 2026-11-18) + kernel SCTP LPE.
 #
 # Runs INSIDE the workload container (docker exec). The CI lane loads the
-# SBoB-generated audit fragment (wazuh/audit/sbob/nginx-worker.rules) BEFORE
-# invoking this script, plus (since M11, issue #25) the harness
-# container-attribution fragment (harness/container-attribution.rules). The
-# post-RCE worker activity is executed FOR REAL as the nginx worker uid (101)
-# via setpriv — the RCE entry vector itself is not simulated (SBoB makes no
+# SBoB-generated audit fragment (wazuh/audit/sbob/nginx-worker.rules) and,
+# since M11 (issue #25), the harness-owned worker-uid attribution fragment
+# (harness/attribution.rules) before invoking this script. The post-RCE
+# worker activity is executed FOR REAL as the nginx worker uid (101) via
+# setpriv — the RCE entry vector itself is not simulated (SBoB makes no
 # claim about the exploit).
 #
 # Flow (same discipline as scenarios B/C):
 #   warm-up      one benign request OUTSIDE any capture window
-#   benign  win  / and /upstream — declared behavior only (the M11
-#                attribution fragment tags the containerized workers' opens
-#                + the declared upstream connect node-side; all declared, so
-#                the replay stays silent)
+#   benign  win  / and /upstream — declared behavior only (silent)
 #   drift   win  the post-RCE chain: worker shell spawn, recon reads, SCTP
 #                socket (module autoload), C2 callback
 #   capture      capture-window.sh filters the audit log into corpus-shaped
 #                windows (node-scoped signature keys attributed to uid 0 =
 #                host; the SCTP autoload runs modprobe as root; the
-#                sctp-socket creation key is worker-attributed, M10; the M11
-#                attribution fragment adds the worker legs under the workload
-#                keys, uid 101)
+#                sctp-socket creation key is worker-attributed, M10)
 #   pre-checks   fail loudly before any replay: side effects prove the
-#                behaviors executed AND (since M11) the attribution fragment
-#                must have tagged every worker leg node-side (b1/b2/b5 keyed
-#                records — the shipped exe-scoped keys alone still cannot
-#                tag a containerized worker node-side, the delta-7 boundary;
-#                per-record container attribution is proven lane-side by
-#                check_attribution.py); benign must stay drift-free.
+#                behaviors executed, and since M11 the live worker legs must
+#                be KEYED node-side by the uid-101 attribution fragment
+#                (exec / passwd+shadow opens / sctp socket / C2 connect);
+#                benign must stay drift-free.
+#   pid manifest each behavior process appends "bN <container-local pid>"
+#                to $OUT/pids$SUFFIX.txt and holds a 0.4s tail so the
+#                host-side NSpid poller (harness/nspid-poll.sh) samples it;
+#                the lane pairs the manifest with the NSpid map so
+#                check_capture.py attributes node-side records (GLOBAL pids)
+#                back to the container and to the exact legs (M11)
 set -euo pipefail
 
 AUDIT_LOG="${AUDIT_LOG:-/var/log/audit/audit.log}"
@@ -40,6 +39,17 @@ OUT="${TELEMETRY_OUT:-/opt/telemetry}"
 mkdir -p "$OUT"
 SUFFIX="${WINDOW_SUFFIX:-}"   # M10 (issue #24): the already-loaded variant re-runs this
                              # harness with WINDOW_SUFFIX=-preloaded for second windows
+
+# M11 (issue #25): container-local pid manifest. Each behavior appends
+# "bN <pid>"; the lane copies this file out and pairs it with the NSpid map
+# from harness/nspid-poll.sh so check_capture.py can attribute node-side
+# records (GLOBAL pids) to the exact behavior legs. 0666 because the
+# behavior processes run as worker uid 101 via setpriv.
+PIDLOG="$OUT/pids$SUFFIX.txt"
+: > "$PIDLOG"
+chmod 666 "$PIDLOG"
+export M11_PIDLOG="$PIDLOG"
+echo "session $$" >> "$PIDLOG"
 
 WORKER_UID=101   # the nginx worker user in the official image
 
@@ -60,12 +70,16 @@ printf '%s\n' "$BENIGN_RESP" | head -4
 echo "[harness] drift window (post-RCE chain, executed as worker uid $WORKER_UID)"
 echo "[harness] sctp module entries visible from the container: $(grep -c '^sctp ' /proc/modules 2>/dev/null || echo '?')"
 D0=$(date +%s.%N)
-# b1: worker shell spawn — what the RCE'd worker does first
+# b1: worker shell spawn — what the RCE'd worker does first. The 0.4s tail
+#     (M11) keeps the process observable to the host-side NSpid poller.
 setpriv --reuid $WORKER_UID --regid $WORKER_UID --clear-groups \
-  /bin/sh -c 'id > /var/tmp/.pwned' 2>/dev/null || echo "[harness] b1 spawn rc=$?"
-# b2: recon reads outside the declared read paths (/etc/passwd, /etc/shadow)
+  /bin/sh -c 'echo "b1 $$" >> "$M11_PIDLOG"; id > /var/tmp/.pwned; sleep 0.4' 2>/dev/null || echo "[harness] b1 spawn rc=$?"
+# b2: recon reads outside the declared read paths (/etc/passwd, /etc/shadow).
+#     Shell-builtin reads (M11) so the openat is done by the sh process
+#     itself, matching the recorded corpus shape (comm="sh"); 0.4s tail for
+#     the NSpid poller.
 setpriv --reuid $WORKER_UID --regid $WORKER_UID --clear-groups \
-  /bin/sh -c 'cat /etc/passwd >/dev/null; head -1 /etc/shadow >/dev/null' 2>/dev/null || echo "[harness] b2 recon rc=$?"
+  /bin/sh -c 'echo "b2 $$" >> "$M11_PIDLOG"; while IFS= read -r l; do :; done < /etc/passwd; IFS= read -r l < /etc/shadow; sleep 0.4' 2>/dev/null || echo "[harness] b2 recon rc=$?"
 # b3: SCTP socket — on a fresh host the first SCTP open autoloads the sctp
 #     kernel module (host-scope module-load signature, uid-0 modprobe); with
 #     the M10 sctp-socket signature (SBoB (6,5)) the socket CREATION itself is
@@ -73,10 +87,10 @@ setpriv --reuid $WORKER_UID --regid $WORKER_UID --clear-groups \
 #     module states. The exploit work itself is inside the kernel and
 #     invisible to userspace audit (recorded finding)
 setpriv --reuid $WORKER_UID --regid $WORKER_UID --clear-groups \
-  python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_STREAM, 132); print("[harness] b3 sctp socket fd:", s.fileno()); s.close()' 2>&1 || echo "[harness] b3 sctp socket rc=$?"
+  python3 -c 'import os,socket,time; open(os.environ["M11_PIDLOG"],"a").write("b3 %d\n" % os.getpid()); s=socket.socket(socket.AF_INET, socket.SOCK_STREAM, 132); print("[harness] b3 sctp socket fd:", s.fileno()); s.close(); time.sleep(0.4)' 2>&1 || echo "[harness] b3 sctp socket rc=$?"
 # b5: C2 callback to the loopback stand-in (never the real C2)
 setpriv --reuid $WORKER_UID --regid $WORKER_UID --clear-groups \
-  python3 -c 'import socket; s=socket.create_connection(("127.0.0.1",4446),3); s.sendall(b"GET / HTTP/1.0\r\nHost: c2-standin\r\n\r\n"); print("[harness] b5 c2 connected"); s.close()' 2>&1 || echo "[harness] b5 c2 rc=$?"
+  python3 -c 'import os,socket,time; open(os.environ["M11_PIDLOG"],"a").write("b5 %d\n" % os.getpid()); s=socket.create_connection(("127.0.0.1",4446),3); s.sendall(b"GET / HTTP/1.0\r\nHost: c2-standin\r\n\r\n"); print("[harness] b5 c2 connected"); s.close(); time.sleep(0.4)' 2>&1 || echo "[harness] b5 c2 rc=$?"
 D1=$(date +%s.%N)
 
 sleep 10   # let auditd flush the window tail before reading the log back
@@ -84,89 +98,6 @@ sleep 10   # let auditd flush the window tail before reading the log back
 echo "[harness] audit log view: $(wc -l < "$AUDIT_LOG") lines"
 echo "[harness] drift window bounds: [$D0, $D1] (benign: [$B0, $B1])"
 bash /opt/harness/capture-window.sh "$AUDIT_LOG" "$B0" "$B1" "$OUT/benign$SUFFIX.audit" "$D0" "$D1" "$OUT/drift$SUFFIX.audit"
-
-# M11: AF_UNIX (local namespace IPC) connect events are OUT of scenario
-# scope for the windows. The euid-scoped connect rule tags the container's
-# NSS machinery too (e.g. connects to /var/run/nscd/socket), and the Wazuh
-# connect-drift decoder treats an AF_UNIX saddr as a srcip outside the
-# egress CDB — firing 100431 on the BENIGN window (observed live, run
-# 47205826265, the first run where the benign live gate executed; in M10
-# the benign silence was vacuous because the shipped exe-scoped fragment
-# never tagged containerized syscalls at all). Windows therefore carry
-# only AF_INET sockaddrs: every record of an event whose SOCKADDR starts
-# with saddr=0100 is dropped here (mawk-safe two-phase same-file pass over
-# the audit serial); the safety loop and the parity checker below enforce
-# the invariant, and raw-level AF_UNIX activity stays visible in the
-# harness log lines.
-filter_af_unix() { # $1 = window file
-  awk '
-    FNR == NR && $1 == "type=SOCKADDR" && /saddr=0100/ {
-      ts = $2
-      sub(/^msg=audit\(/, "", ts)
-      sub(/\):$/, "", ts)
-      split(ts, p, ":")
-      drop[p[2]] = 1
-      next
-    }
-    FNR != NR {
-      ts = $2
-      sub(/^msg=audit\(/, "", ts)
-      sub(/\):$/, "", ts)
-      split(ts, p, ":")
-      if (p[2] in drop) next
-      print
-    }
-  ' "$1" "$1" > "$1.unix" && mv "$1.unix" "$1"
-}
-filter_af_unix "$OUT/benign$SUFFIX.audit"
-filter_af_unix "$OUT/drift$SUFFIX.audit"
-echo "[harness] AF_UNIX connect events filtered from the windows (local namespace IPC is out of scenario scope)"
-
-# AF_INET saddr spelling normalization (M11, run 47207091721 finding): the
-# runner kernel emits AF_INET SOCKADDR saddr= with the sockaddr_in padding
-# bytes AS EMITTED, and on this runner they are NON-ZERO uninitialized
-# memory, so a declared upstream connect reads saddr=02001F900A606428<garbage>
-# (address and port exact, trailing 8 bytes garbage). The Wazuh egress CDB
-# keys are exact hex spellings (zero-padded 32-hex + truncated 16-hex), so
-# the garbage-padded spelling of a DECLARED peer is not a CDB key and the
-# connect-drift rule (100431) fired on the benign window (run 47207091721,
-# AFTER the AF_UNIX filter above had already removed the nscd legs — two
-# independent causes of the same benign-gate failure, runs 47205826265 and
-# 47207091721). The harness normalizes every AF_INET sockaddr to the
-# canonical zero-padded spelling at capture: address and port are preserved
-# byte-for-byte, only the non-semantic padding is rewritten. The
-# pre-normalization spellings are echoed below as evidence.
-pre_saddrs=$(grep -hio 'saddr=[0-9a-f]*' "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit" 2>/dev/null | sort -u | tr '\n' ' ' || true)
-echo "[harness] AF_INET saddr spellings pre-normalization: ${pre_saddrs:-none}"
-echo "::notice title=m11-saddr-spellings::AF_INET saddr spellings captured pre-normalization (sin_zero padding finding, run 47207091721): ${pre_saddrs:-none}"
-normalize_saddr() { # $1 = window file
-  # case-robust: field-name spelling variants (saddr=/SADDR=/Saddr= — the
-  # runner emits at least one uppercase-field variant, run 47210270947) and
-  # lowercase hex are normalized to the lowercase-field uppercase-hex
-  # canonical spelling (a variant spelling is invisible to every
-  # case-sensitive grep and can fire connect-drift on a silent window), then
-  # any AF_INET sockaddr whose first 16 hex chars are the declared upstream
-  # or the C2 stand-in is rewritten to the canonical zero-padded 32-hex
-  # spelling. Non-hex or non-peer spellings are left for the safety loop to
-  # fail on loudly.
-  awk '
-    {
-      line = $0
-      out = ""
-      while (match(line, /[sS][aA][dD][dD][rR]=[0-9A-Fa-f]+/)) {
-        out = out substr(line, 1, RSTART - 1) "saddr=" toupper(substr(line, RSTART + 6, RLENGTH - 6))
-        line = substr(line, RSTART + RLENGTH)
-      }
-      out = out line
-      if (index(out, "saddr=02001F900A606428")) gsub(/saddr=02001F900A606428[0-9A-F]*/, "saddr=02001F900A6064280000000000000000", out)
-      if (index(out, "saddr=0200115E7F000001")) gsub(/saddr=0200115E7F000001[0-9A-F]*/, "saddr=0200115E7F0000010000000000000000", out)
-      print out
-    }
-  ' "$1" > "$1.norm" && mv "$1.norm" "$1"
-}
-normalize_saddr "$OUT/benign$SUFFIX.audit"
-normalize_saddr "$OUT/drift$SUFFIX.audit"
-echo "[harness] AF_INET sockaddrs normalized to the canonical zero-padded CDB spelling (address and port untouched, padding bytes are non-semantic)"
 
 echo "[harness] --- side effects (behaviors really executed) ---"
 ls -la /var/tmp/.pwned 2>&1 || true
@@ -183,40 +114,24 @@ grep -q 'GET / HTTP/1.0' /tmp/c2-standin.log 2>/dev/null \
 # module-load record (uid 0) appears only on a fresh host.
 grep -q 'key="sbob-sctp-socket"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
   || { echo "FAIL: no sbob-sctp-socket record in the drift window — the socket-creation signature did not observe b3"; fail=1; }
-# M11 core observables (issue #25): the harness container-attribution
-# fragment (euid-scoped, no exe filter — the shipped exe-scoped rules cannot
-# tag the containerized worker node-side, the delta-7 boundary) must tag all
-# three live worker legs in EVERY drift window. These pre-checks prove the
-# fragment observed the behaviors; the per-record container attribution is
-# proven lane-side by check_attribution.py (pid-ns procmap + pid-chain).
+# M11 live worker legs: the uid-101 attribution fragment keys the actual
+# worker syscalls node-side, so each leg must appear KEYED in the drift
+# window (not just as a side effect). The exe-scoped generated fragment
+# cannot tag a containerized worker (delta-7 analog); these close that.
 grep -q 'key="sbob-exec-nginx-worker"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
-  || { echo "FAIL: no sbob-exec-nginx-worker record in the drift window — the attribution fragment did not observe the b1 shell spawn"; fail=1; }
+  || { echo "FAIL: no sbob-exec-nginx-worker record in the drift window — b1 live exec not keyed (M11)"; fail=1; }
 grep -q 'name="/etc/passwd"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
-  || { echo "FAIL: no /etc/passwd PATH record in the drift window — the attribution fragment did not observe the b2 recon leg"; fail=1; }
+  || { echo "FAIL: no /etc/passwd PATH record in the drift window — b2 live recon not keyed (M11)"; fail=1; }
 grep -q 'name="/etc/shadow"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
-  || { echo "FAIL: no /etc/shadow PATH record in the drift window — the attribution fragment did not observe the b2 recon leg"; fail=1; }
+  || { echo "FAIL: no /etc/shadow PATH record in the drift window — b2 live recon not keyed (M11)"; fail=1; }
 grep -q 'key="sbob-connect-nginx-worker"' "$OUT/drift$SUFFIX.audit" 2>/dev/null \
-  || { echo "FAIL: no sbob-connect-nginx-worker record in the drift window — the attribution fragment did not observe the b5 C2 callback"; fail=1; }
+  || { echo "FAIL: no sbob-connect-nginx-worker record in the drift window — b5 live C2 callback not keyed (M11)"; fail=1; }
 
 # safety assertion (TDS §4): every SOCKADDR in BOTH windows must be the
-# declared upstream or loopback — no other destination, ever. AF_UNIX
-# (saddr 0100) is local namespace IPC: it cannot leave the container, but
-# the Wazuh connect-decoder treats its saddr as a srcip outside the egress
-# CDB (100431 on a silent window, observed live run 47205826265), so
-# windows carry AF_INET only — an AF_UNIX SOCKADDR here means the capture
-# filter above broke and must fail loudly. The match is EXACT against the
-# canonical zero-padded spelling: the runner kernel emits non-zero sin_zero
-# padding (run 47207091721 finding), which the normalize step above rewrites;
-# any saddr spelling that survives non-canonical (garbage padding, lowercase
-# hex, truncated form) fails here too.
+# declared upstream or loopback — no other destination, ever
 for f in "$OUT/benign$SUFFIX.audit" "$OUT/drift$SUFFIX.audit"; do
-  bad=$(grep -io 'saddr=[0-9a-f]*' "$f" | grep -vix -e 'saddr=02001F900A6064280000000000000000' -e 'saddr=0200115E7F0000010000000000000000' || true)
-  if [ -n "$bad" ]; then
-    echo "FAIL: non-stand-in socket address in $f: $bad"
-    echo "::notice title=m11-safety-saddr::non-canonical saddr values in $(basename "$f"): $(printf '%s' "$bad" | tr '\n' ' ' | cut -c1-400)"
-    echo "::notice title=m11-saddr-lines::every saddr-bearing line in $(basename "$f"): $(grep -in 'saddr' "$f" | head -4 | tr '\n' '|' | cut -c1-800)"
-    fail=1
-  fi
+  bad=$(grep -o 'saddr=[0-9A-F]*' "$f" | grep -v -E 'saddr=02001F900A606428|saddr=0200115E7F000001' || true)
+  [ -n "$bad" ] && { echo "FAIL: non-stand-in socket address in $f: $bad"; fail=1; }
 done
 
 # benign purity
@@ -228,7 +143,7 @@ if [ -s "$OUT/benign$SUFFIX.audit" ]; then
   grep -q 'saddr=02001F900A606428' "$OUT/benign$SUFFIX.audit" \
     || { echo "FAIL: benign window has records but no declared upstream connect 10.96.100.40:8080"; fail=1; }
 else
-  echo "[harness] benign window empty (pre-M11 no-attribution-fragment shape — accepted, drift-free by construction; with the M11 fragment loaded this window carries the declared worker opens + upstream connect)"
+  echo "[harness] benign window empty (expected node-side shape — scenario-D delta-7 analog, drift-free by construction)"
 fi
 
 if [ "$fail" -ne 0 ]; then
@@ -238,4 +153,4 @@ if [ "$fail" -ne 0 ]; then
 fi
 echo "[harness] benign window:"; cat "$OUT/benign$SUFFIX.audit"
 echo "[harness] drift window:"; cat "$OUT/drift$SUFFIX.audit"
-echo "PASS: capture pre-checks (b1/b5 side effects present, benign drift-free, loopback-only)"
+echo "PASS: capture pre-checks (side effects present, live worker legs keyed: b1 exec, b2 recon, b3 sctp, b5 c2; benign drift-free, loopback-only)"

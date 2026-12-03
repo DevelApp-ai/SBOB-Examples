@@ -33,6 +33,15 @@ RUN mkdir -p /var/www/html
 COPY workload/www/index.html /var/www/html/index.html
 COPY workload/nginx.conf /etc/nginx/nginx.conf
 
+# M11 (issue #25): the recorded corpus models a SUCCESSFUL worker shadow read
+# (telemetry/nginx-drift.audit: open /etc/shadow success=yes). The stock image
+# denies it to the worker (0640 root:shadow), so the live recon leg would only
+# produce a denied-open record; the fixture grants readability so the live leg
+# matches the recorded corpus shape. Fixture-only — a real deployment keeps
+# 0640 (and a real worker shadow read is caught the same way, success or not:
+# the audit record exists either way).
+RUN chmod 0644 /etc/shadow
+
 # harness orchestration (run via docker exec once the CI lane has loaded the
 # SBoB-generated audit fragment; see scenarios/nginx2root/harness/)
 COPY harness/run-behaviors.sh harness/capture-window.sh /opt/harness/

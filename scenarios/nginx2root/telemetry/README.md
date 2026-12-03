@@ -17,12 +17,10 @@ recorded-vs-live boundary) and proven LIVE in both sctp module states by the
 lane's live gates. Per-run captured windows (which do carry
 `key="sbob-sctp-socket"`) land in the `nginx2root-telemetry` CI artifact.
 
-M11 note: the recorded corpus also predates the harness container-attribution
-fragment (euid-scoped, no exe filter, issue #25) — its windows carry the
-workload keys on exe="/usr/sbin/nginx" records (the corpus's synthetic shape),
-while the LIVE captured windows carry the same keys on the real post-RCE leg
-processes (setpriv/sh/python3, uid 101) plus, since M11, the containerized
-workers' declared benign opens. Per-run live artifacts additionally include
-the pid-namespace procmap (`m11-procmap.txt`) and the exe-tagged escape window
-(`escape-live.audit`); the live attribution proof is
-`harness/check_attribution.py` (see docs/nginx2root/container-attribution.md).
+M11 note (issue #25): the corpus ALSO predates the harness-owned uid-101
+attribution fragment, so its worker records model the same legs without the
+live-per-run NSpid correlation inputs. Per-run windows now carry the live
+worker legs via that fragment, and the lane pairs them with the pid manifest
+(`pids*.txt`) + NSpid map (`nspid-map*.txt`, both CI artifacts) for
+container attribution in `check_capture.py`. The corpus itself is unchanged
+(recorded shape, recorded keys — the corpus gates do not move).
