@@ -355,6 +355,28 @@ jobs:
             echo "declared lists:"; grep "<list>etc/lists/sbob" ossec.conf
           fi
           docker cp ossec.conf "$WAZUH_CONTAINER:/var/ossec/etc/ossec.conf"
+          # M11: raise the API request rate limit in this DISPOSABLE CI-only
+          # manager (wazuh 4.14 default access.max_request_per_minute: 300 in
+          # /var/ossec/api/configuration/api.yaml). The M11 live windows are
+          # ~30x the recorded corpus (the harness attribution fragment tags
+          # every worker syscall of the leg, not only the drift legs), so the
+          # live drift gate replays ~275 events x 8 passes x 2 replays
+          # through PUT /logtest and trips HTTP 429 "Maximum number of
+          # requests per minute reached" (run 47223316402). The rate limit is
+          # an API-plane concern: production detection streams
+          # agent->manager, never the API, so raising it here weakens no
+          # shipped claim. The manager restart below reloads it.
+          docker exec -i "$WAZUH_CONTAINER" /var/ossec/framework/python/bin/python3 - <<'PYEOF'
+          import yaml
+          p = "/var/ossec/api/configuration/api.yaml"
+          cfg = yaml.safe_load(open(p)) or {}
+          cfg.setdefault("access", {})
+          cfg["access"]["max_request_per_minute"] = 100000
+          with open(p, "w") as f:
+              yaml.safe_dump(cfg, f, default_flow_style=False)
+          PYEOF
+          echo "--- api.yaml access block:"
+          docker exec "$WAZUH_CONTAINER" grep -B1 -A3 "max_request_per_minute" /var/ossec/api/configuration/api.yaml || true
           find staging-nginx staging-host -type f | sort
 
       - name: Restart the manager and wait for the API (both bundles must load cleanly)
