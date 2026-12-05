@@ -25,9 +25,9 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
 | `harness/check_attribution.py` | M11: per-record container-attribution checker (pid-ns procmap + pid-chain walk) |
 | `harness/capture-escape-window.sh` | M11: extracts the escape-sim window (window-scoped euid-tagged host legs) from the node audit log |
 | `harness/check_capture.py` | runner-side parity + safety checker |
-| `harness/logtest-replay.ts` | file-driven logtest-API replay (vendored; session-based, `--repeats` for sustained children) |
+| `harness/logtest-replay.ts` | file-driven logtest-API replay (vendored; records joined per audit serial into multi-line events — the production agent shape, M12; session-based, `--repeats` for sustained children, `--benign-allowed` for the event-level egress base) |
 | `telemetry/` | recorded corpus: `nginx-benign.audit`, `nginx-drift.audit`, `host-escape.audit` |
-| `.github/workflows/nginx-detection.yml` | the M9 CI lane (M10 + M11 gates included) |
+| `.github/workflows/nginx-detection.yml` | the M9 CI lane (M10 + M11 + M12 gates included) |
 | `sbobs/workload/nginx-worker.yaml` / `sbobs/workload/node-host.yaml` | the worker (slot 4) and host (slot 5) SBoB contracts |
 | `../../docs/nginx2root/container-attribution.md` | the M11 mechanism doc (adoption guide for scenarios B/C) |
 
@@ -40,7 +40,7 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
 | 3 | first SCTP socket → `request_module` autoloads the sctp kernel module (fresh host) | **host** | module-load signature, node-scoped key, uid-0 modprobe | **100460** |
 | 3b | the SCTP socket creation itself — observable whether or not the module was already loaded (worker uid 101) | **host** (node-scoped key, worker-attributed) | sctp-socket signature (SBoB (6,5), M10) | **100465** |
 | 4 | container escape → root shell on the host; uid-0 reads | **host** | root shell in no host SBoB (slot 5) | 100511 / 100521 + **100501** (100512/100522 sustained) |
-| 5 | C2 callback (loopback stand-in `127.0.0.1:4446`) | worker | `egress[]` = upstream `10.96.100.40:8443`… only declared peer | 100431 (sustained 100432) |
+| 5 | C2 callback (loopback stand-in `127.0.0.1:4446`) | worker | `egress[]` = upstream `10.96.100.40:8443`… only declared peer | **100430** (event-level egress base, Base-only — the per-peer drift chain 100431/100432 is removed upstream, [SBoB #50](https://github.com/DevelApp-ai/Software-Bill-of-Behavior/issues/50)/PR #53) |
 
 ## Honest gaps (committed findings, not superhero claims)
 
@@ -63,7 +63,7 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
   fragment reusing the workload keys tags the live worker legs, and every
   tagged record is proven to belong to THIS container (pid-namespace procmap
   sampled live + pid-chain walk). The worker-scope rules now fire LIVE
-  (100411/100421/100431 + overlay 100401) and the escape-sim host legs are
+  (100411/100421 + event-level egress base 100430 + overlay 100401) and the escape-sim host legs are
   tagged live by window-scoped euid rules (100511/100521/100501); exe-scoped
   host rules were tried live and proven inert on this runner kernel
   (zero syscall matches, an honest finding extending the M9 overlay2
@@ -81,12 +81,16 @@ catchable surface, at TWO scopes: the nginx worker (container) and the host
   the container's `lo`. Capture-level and lane-level assertions reject any
   other network destination (AF_UNIX local namespace IPC, e.g. the worker
   NSS machinery, cannot leave the container — it is filtered out of the
-  captured windows at capture time, because the Wazuh connect-decoder would
-  otherwise fire the connect-drift rule on a silent window, run 47205826265;
-  AF_INET sockaddrs are normalized to the canonical zero-padded spelling at
-  capture, because the runner kernel emits non-zero sin_zero padding bytes,
-  which are not egress CDB keys and fired connect-drift on the declared
-  upstream itself, run 47207091721).
+  captured windows at capture time, a discipline introduced when the
+  pre-Base-only connect-decoder treated an AF_UNIX saddr as a srcip and
+  fired the then-existing connect-drift rule on a silent window, run
+  47205826265; AF_INET sockaddrs are normalized to the canonical
+  zero-padded spelling at capture, a discipline introduced when the
+  runner kernel's non-zero sin_zero padding bytes defeated the
+  then-existing exact-spelling egress CDB keys, run 47207091721 — since
+  upstream PR #53 the egress leg is event-level Base-only and neither
+  mechanism can fire a per-peer rule anymore; both filters stay as window
+  hygiene and honest history).
   No actual kernel exploit is run — the LPE phase is
   recorded as a finding, and the escape phase is a benign root-shell *shape*
   (`id`, `head -1 /etc/shadow`) on the disposable CI node.

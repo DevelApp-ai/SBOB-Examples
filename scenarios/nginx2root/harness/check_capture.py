@@ -56,12 +56,16 @@ DECLARED_OPEN_PREFIXES = (
     "/var/cache/nginx/",
     "/etc/resolv.conf",
 )
-# canonical ZERO-PADDED spellings — these are the egress CDB keys (the CDB
-# holds the zero-padded 32-hex and truncated 16-hex forms). Live finding,
-# run 47207091721: the runner kernel emits AF_INET saddr with NON-ZERO
-# sockaddr_in padding (uninitialized sin_zero memory), so a declared peer
-# reads saddr=02001F900A606428<garbage>, which is NOT a CDB key and fired
-# connect-drift 100431 on the benign window. The harness normalizes sockaddrs
+# canonical ZERO-PADDED spellings — these were the egress CDB keys at the
+# pre-M12 pin (the CDB held the zero-padded 32-hex and truncated 16-hex
+# forms). Live finding, run 47207091721: the runner kernel emits AF_INET
+# saddr with NON-ZERO sockaddr_in padding (uninitialized sin_zero memory),
+# so a declared peer read saddr=02001F900A606428<garbage>, which was NOT a
+# CDB key and fired the then-existing connect-drift rule (100431) on the
+# benign window. Since upstream PR #53 (pin e0271464) the egress leg is
+# event-level Base-only — no per-peer rule consumes the spelling — so the
+# exact-match check below is window hygiene and honest history, not
+# gate-critical. The harness normalizes sockaddrs
 # to the zero-padded spelling at capture; the check below is EXACT (not
 # prefix) so any spelling the normalization did not canonicalize fails loudly.
 # both CDB spellings per peer (zero-padded 32-hex + truncated 16-hex); live
@@ -69,20 +73,21 @@ DECLARED_OPEN_PREFIXES = (
 # carries the truncated form for the C2 stand-in
 DECLARED_PEER_SADDRS = ("02001F900A6064280000000000000000", "02001F900A606428")   # 10.96.100.40:8080 (declared upstream)
 C2_STANDIN_SADDRS = ("0200115E7F0000010000000000000000", "0200115E7F000001")       # 127.0.0.1:4446 (C2 stand-in)
-# Windows carry AF_INET sockaddrs in the CANONICAL ZERO-PADDED CDB spelling
-# only. Two live findings shaped this (both fired connect-drift 100431 on the
-# benign window, runs 47205826265 / 47207091721):
+# Windows carry AF_INET sockaddrs in the CANONICAL ZERO-PADDED spelling
+# only. Two live findings shaped this (both fired the then-existing
+# connect-drift rule on the benign window, runs 47205826265 / 47207091721;
+# since upstream PR #53 the egress leg is event-level Base-only, so these
+# are hygiene invariants now):
 #   - AF_UNIX (saddr prefix 0100) NSS connects: local namespace IPC with no
 #     egress possible, filtered out at capture — an AF_UNIX SOCKADDR here
 #     means that filter broke.
 #   - the runner kernel emits AF_INET saddr with NON-ZERO sockaddr_in padding
 #     (uninitialized sin_zero memory): a declared upstream connect reads
-#     saddr=02001F900A606428<garbage>, which is not an egress CDB key (the
-#     keys are the zero-padded 32-hex and truncated 16-hex spellings). The
-#     harness normalizes sockaddrs to the zero-padded spelling at capture;
-#     any other spelling here means that normalization broke. EXACT match,
-#     not prefix: a prefix-matched but non-canonical spelling is exactly the
-#     shape that fires 100431 on a must-be-silent window.
+#     saddr=02001F900A606428<garbage>. The harness normalizes sockaddrs to
+#     the zero-padded spelling at capture; any other spelling here means
+#     that normalization broke. EXACT match, not prefix: a prefix-matched
+#     but non-canonical spelling is exactly the shape that defeated the
+#     pre-Base-only egress CDB keys on a must-be-silent window.
 WORKLOAD_KEYS = (
     "sbob-exec-nginx-worker",
     "sbob-open-nginx-worker",

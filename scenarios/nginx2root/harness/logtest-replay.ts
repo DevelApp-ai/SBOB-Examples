@@ -10,19 +10,32 @@
 // fixed inside the SBoB repo; this vendored variant is file-driven so the
 // LIVE captures can be replayed with the same assertion semantics:
 //
+//   JOINED events (M12, issue #26): auditd records are grouped per audit
+//     serial into ONE multi-line log event — the production agent shape
+//     (upstream reassembly-lab census, Software-Bill-of-Behavior issue
+//     #50). The key-scoped sbob bases landed upstream (PR #52/#53, pin
+//     e0271464) decode audit.key + audit.file.name from the JOINED event
+//     only, so a per-line replay cannot fire the opens drift chain at the
+//     M12 pin (the M9-era per-line replay worked because the pre-fix bases
+//     routed on record type — exactly the cross-bundle shadowing root
+//     cause). Grouping semantics mirror upstream scripts/logtest-api.ts
+//     groupAuditEvents() verbatim.
 //   benign mode: replay the window `--repeats` times in ONE session and
-//     assert ZERO alerts (level-0 base-chain matches are fine, and the
-//     sustained children must stay silent too — they chain from drift
-//     rules that benign lines can never match). An EMPTY window is the
-//     honest node-side-observer shape (delta 7: the exe-scoped keys cannot
-//     tag the containerized workload, so benign declared behavior is
-//     untagged) and passes vacuously: there is nothing that could fire.
+//     assert ZERO forbidden alerts (level-0 base-chain matches are fine,
+//     and the sustained children must stay silent too — they chain from
+//     drift rules that benign lines can never match). --benign-allowed
+//     lists rule ids that MAY alert on declared behavior without failing
+//     the gate: at the M12 pin the egress leg is EVENT-LEVEL (Base-only,
+//     upstream issue #50 / PR #53) — rule 100430 alerts on every
+//     sbob-connect event of the workload, declared or not, so the benign
+//     windows' declared upstream connect fires it (the upstream
+//     benignAllowedIds analog: their linux corpus allows 100030, slot 0's
+//     egress base). An EMPTY window is the honest pre-attribution
+//     node-side-observer shape and passes vacuously.
 //   drift mode: replay the window once and assert every --expect rule id
-//     fired and every --expect-absent rule id did NOT (the recorded
-//     delta-7 gap: exe-scoped rules cannot tag the containerized workload
-//     node-side, so the live drift window fires only the node-scoped
-//     signature rule); then replay it `--repeats` times in ONE session and
-//     assert every --expect-sustained frequency child fired (8/120s)
+//     fired and every --expect-absent rule id did NOT; then replay it
+//     `--repeats` times in ONE session and assert every --expect-sustained
+//     frequency child fired (8/120s)
 //
 // Exit codes: 0 = pass, 1 = detection assertion failed, 2 = usage/transport.
 // Zero dependencies, Node >= 22 (type stripping), mirroring the proven
@@ -30,10 +43,10 @@
 //
 // Usage:
 //   node logtest-replay.ts --api https://localhost:55000 --pass wazuh \
-//     --file telemetry/benign.audit --mode benign --repeats 8
+//     --file telemetry/benign.audit --mode benign --benign-allowed 100430 --repeats 8
 //   node logtest-replay.ts --api https://localhost:55000 --pass wazuh \
 //     --file telemetry/drift.audit --mode drift \
-//     --expect 100463 --expect-absent 100411,100421,100431 --repeats 8
+//     --expect 100463 --expect-absent 100411,100421 --repeats 8
 // ---------------------------------------------------------------------------
 import { readFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
@@ -49,6 +62,38 @@ export function corpusLines(text: string): string[] {
     .split("\n")
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !l.startsWith("#"));
+}
+
+/**
+ * Group auditd window records per audit serial into one multi-line event per
+ * serial (M12, issue #26 — the production agent shape, upstream
+ * reassembly-lab census / Software-Bill-of-Behavior issue #50). Records of
+ * one serial share the msg=audit(<epoch>:<serial>) stamp; the group keeps
+ * window order and is joined with single newlines, exactly like a
+ * reassembled agent log entry. The key-scoped bases of the M12 pin decode
+ * audit.key + audit.file.name from the JOINED event only. Lines without a
+ * serial stamp pass through unchanged as their own event.
+ * Semantics mirror upstream scripts/logtest-api.ts groupAuditEvents().
+ */
+export function groupAuditEvents(lines: readonly string[]): string[] {
+  const serialRe = /msg=audit\(([0-9]+(?:\.[0-9]+)?:\d+)\)/;
+  const groups = new Map<string, string[]>();
+  const order: string[] = [];
+  for (const line of lines) {
+    const m = serialRe.exec(line);
+    if (m === null) {
+      order.push(`__line__:${line.length}:${order.length}`);
+      groups.set(order[order.length - 1]!, [line]);
+      continue;
+    }
+    const key = m[1]!;
+    if (!groups.has(key)) {
+      groups.set(key, []);
+      order.push(key);
+    }
+    groups.get(key)!.push(line);
+  }
+  return order.map((k) => groups.get(k)!.join("\n"));
 }
 
 function asRecord(v: unknown): Record<string, unknown> | null {
@@ -276,11 +321,12 @@ interface CliConfig {
   expect: string[];
   expectAbsent: string[];
   expectSustained: string[];
+  benignAllowed: string[];
   repeats: number;
 }
 
 function parseArgs(argv: readonly string[]): CliConfig | null {
-  const c: Partial<CliConfig> = { user: "wazuh", expect: [], expectAbsent: [], expectSustained: [], repeats: 8 };
+  const c: Partial<CliConfig> = { user: "wazuh", expect: [], expectAbsent: [], expectSustained: [], benignAllowed: [], repeats: 8 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     const next = (): string => {
@@ -302,6 +348,8 @@ function parseArgs(argv: readonly string[]): CliConfig | null {
       c.expectAbsent = next().split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--expect-sustained")
       c.expectSustained = next().split(",").map((s) => s.trim()).filter(Boolean);
+    else if (a === "--benign-allowed")
+      c.benignAllowed = next().split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--repeats") {
       const n = Number(next());
       if (!Number.isInteger(n) || n < 1) throw new Error("--repeats requires an integer >= 1");
@@ -332,17 +380,19 @@ async function main(): Promise<number> {
     console.error(`usage error: ${e instanceof Error ? e.message : String(e)}`);
     console.error(
       "usage: node logtest-replay.ts --api https://host:55000 --pass <secret> --file <window.audit> \\" +
-        "\n       --mode benign|drift [--expect 100111,...] [--expect-absent 100111,...] [--expect-sustained 100112,...] [--repeats 8]",
+        "\n       --mode benign|drift [--expect 100111,...] [--expect-absent 100111,...] [--expect-sustained 100112,...] [--benign-allowed 100430,...] [--repeats 8]",
     );
     return 2;
   }
 
   const lines = corpusLines(readFileSync(cfg.file, "utf8"));
+  // M12 (issue #26): join records per audit serial into multi-line events —
+  // the production agent shape the key-scoped bases decode (upstream #50)
   if (lines.length === 0) {
     if (cfg.mode === "benign") {
-      // the honest node-side-observer shape (delta 7): the exe-scoped keys
-      // cannot tag the containerized workload, so the benign declared
-      // behavior produces no sbob-tagged events. Nothing to replay, nothing
+      // the honest pre-attribution node-side-observer shape (pre-M11): the
+      // exe-scoped keys cannot tag the containerized workload, so a benign
+      // window may carry no sbob-tagged events. Nothing to replay, nothing
       // can fire; benign silence on tagged content is proven by the
       // recorded corpus (leg 1, scripts/logtest-api.ts --target php).
       console.log(
@@ -354,7 +404,8 @@ async function main(): Promise<number> {
     console.error(`FAIL: ${cfg.file} contains no event lines`);
     return 1;
   }
-  console.log(`== [${cfg.file}] ${cfg.mode} mode: ${lines.length} event lines ==`);
+  const events = groupAuditEvents(lines);
+  console.log(`== [${cfg.file}] ${cfg.mode} mode: ${events.length} joined audit events (${lines.length} records) ==`);
 
   let jwt: string;
   try {
@@ -373,38 +424,50 @@ async function main(): Promise<number> {
   };
 
   if (cfg.mode === "benign") {
-    // one session, repeats passes: no drift alert, and the sustained
-    // children can never fire because benign lines match no drift rule
-    const res = await replayCorpus(cfg.api, jwt, repeatLines(lines, cfg.repeats));
+    // one session, repeats passes: no FORBIDDEN drift alert, and the
+    // sustained children can never fire because benign events match no
+    // drift rule. --benign-allowed (M12): the event-level egress base
+    // 100430 (Base-only, upstream #50/#53) alerts on the benign windows'
+    // DECLARED upstream connects too — the upstream benignAllowedIds
+    // analog (their linux corpus allows 100030, slot 0's egress base).
+    const res = await replayCorpus(cfg.api, jwt, repeatLines(events, cfg.repeats));
     await cleanSession(res);
+    const allowed = new Set(cfg.benignAllowed);
     const uniqueAlerts = [...new Set(res.alertRuleIds)];
-    if (res.alertRuleIds.length > 0) {
+    const forbidden = [...new Set(res.alertRuleIds.filter((id) => !allowed.has(id)))];
+    if (forbidden.length > 0) {
       console.error(
-        `FAIL: benign telemetry generated alerts (${uniqueAlerts.join(", ")}) — the capture window contains drift`,
+        `FAIL: benign telemetry generated drift alerts (${forbidden.join(", ")}) — the capture window contains drift`,
       );
       console.error(`      all matched rule ids: ${[...new Set(res.ruleIds)].join(", ")}`);
-      // diagnostics: WHICH window line fired each alert (annotation-visible)
+      // diagnostics: WHICH window event fired each alert (annotation-visible)
       const shown = [...new Set(res.alerting)].slice(0, 5);
       for (const a of shown) {
         console.error(`      alerting line: ${a.slice(0, 200)}`);
       }
       console.error(
-        `::error title=m11-benign-alerts::benign window fired ${uniqueAlerts.join(", ")} — first alerting lines: ${shown
+        `::error title=m11-benign-alerts::benign window fired ${forbidden.join(", ")} — first alerting lines: ${shown
           .map((a) => a.slice(0, 120))
           .join(" || ")
           .slice(0, 900)}`,
       );
       return 1;
     }
+    const allowedSeen = [...new Set(res.alertRuleIds)].filter((id) => allowed.has(id));
+    if (allowedSeen.length > 0) {
+      console.log(
+        `OK: benign-allowed event-level rule(s) ${allowedSeen.join(", ")} fired on declared behavior (Base-only egress, upstream #50)`,
+      );
+    }
     console.log(
-      `OK: benign telemetry silent across ${cfg.repeats} passes (${res.lineCount} lines/session, ` +
+      `OK: benign telemetry silent across ${cfg.repeats} passes (${res.lineCount} events/session, ` +
         `base-chain matches: ${[...new Set(res.ruleIds)].join(", ") || "none"})`,
     );
     return 0;
   }
 
   // drift mode: single pass — every mapped rule id must fire
-  const single = await replayCorpus(cfg.api, jwt, lines);
+  const single = await replayCorpus(cfg.api, jwt, events);
   await cleanSession(single);
   const seen = new Set(single.ruleIds);
   const missing = cfg.expect.filter((id) => !seen.has(id));
@@ -434,7 +497,7 @@ async function main(): Promise<number> {
       `== sustained check: ${cfg.repeats} passes in one session, expecting ` +
         `${cfg.expectSustained.join(" ")} ==`,
     );
-    const sustained = await replayCorpus(cfg.api, jwt, repeatLines(lines, cfg.repeats));
+    const sustained = await replayCorpus(cfg.api, jwt, repeatLines(events, cfg.repeats));
     await cleanSession(sustained);
     const seenS = new Set(sustained.ruleIds);
     const missingS = cfg.expectSustained.filter((id) => !seenS.has(id));

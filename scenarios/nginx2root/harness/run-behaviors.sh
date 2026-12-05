@@ -87,17 +87,21 @@ bash /opt/harness/capture-window.sh "$AUDIT_LOG" "$B0" "$B1" "$OUT/benign$SUFFIX
 
 # M11: AF_UNIX (local namespace IPC) connect events are OUT of scenario
 # scope for the windows. The euid-scoped connect rule tags the container's
-# NSS machinery too (e.g. connects to /var/run/nscd/socket), and the Wazuh
-# connect-drift decoder treats an AF_UNIX saddr as a srcip outside the
-# egress CDB — firing 100431 on the BENIGN window (observed live, run
-# 47205826265, the first run where the benign live gate executed; in M10
-# the benign silence was vacuous because the shipped exe-scoped fragment
-# never tagged containerized syscalls at all). Windows therefore carry
-# only AF_INET sockaddrs: every record of an event whose SOCKADDR starts
-# with saddr=0100 is dropped here (mawk-safe two-phase same-file pass over
-# the audit serial); the safety loop and the parity checker below enforce
-# the invariant, and raw-level AF_UNIX activity stays visible in the
-# harness log lines.
+# NSS machinery too (e.g. connects to /var/run/nscd/socket), and the
+# pre-Base-only Wazuh connect-drift decoder treated an AF_UNIX saddr as a
+# srcip outside the egress CDB — firing the then-existing connect-drift rule
+# on the BENIGN window (observed live, run 47205826265, the first run where
+# the benign live gate executed; in M10 the benign silence was vacuous
+# because the shipped exe-scoped fragment never tagged containerized
+# syscalls at all). Since upstream PR #53 (pin e0271464) the egress leg is
+# EVENT-LEVEL Base-only — no per-peer rule exists to fire — so this filter
+# is no longer gate-critical; it stays as window hygiene (AF_UNIX is local
+# namespace IPC with no scenario meaning) and honest history. Windows
+# therefore carry only AF_INET sockaddrs: every record of an event whose
+# SOCKADDR starts with saddr=0100 is dropped here (mawk-safe two-phase
+# same-file pass over the audit serial); the safety loop and the parity
+# checker below enforce the invariant, and raw-level AF_UNIX activity stays
+# visible in the harness log lines.
 filter_af_unix() { # $1 = window file
   awk '
     FNR == NR && $1 == "type=SOCKADDR" && /saddr=0100/ {
@@ -126,16 +130,19 @@ echo "[harness] AF_UNIX connect events filtered from the windows (local namespac
 # runner kernel emits AF_INET SOCKADDR saddr= with the sockaddr_in padding
 # bytes AS EMITTED, and on this runner they are NON-ZERO uninitialized
 # memory, so a declared upstream connect reads saddr=02001F900A606428<garbage>
-# (address and port exact, trailing 8 bytes garbage). The Wazuh egress CDB
-# keys are exact hex spellings (zero-padded 32-hex + truncated 16-hex), so
-# the garbage-padded spelling of a DECLARED peer is not a CDB key and the
-# connect-drift rule (100431) fired on the benign window (run 47207091721,
-# AFTER the AF_UNIX filter above had already removed the nscd legs — two
-# independent causes of the same benign-gate failure, runs 47205826265 and
-# 47207091721). The harness normalizes every AF_INET sockaddr to the
-# canonical zero-padded spelling at capture: address and port are preserved
-# byte-for-byte, only the non-semantic padding is rewritten. The
-# pre-normalization spellings are echoed below as evidence.
+# (address and port exact, trailing 8 bytes garbage). At the M11 pin the
+# Wazuh egress CDB keys were exact hex spellings (zero-padded 32-hex +
+# truncated 16-hex), so the garbage-padded spelling of a DECLARED peer was
+# not a CDB key and the connect-drift rule (then 100431) fired on the benign
+# window (run 47207091721, AFTER the AF_UNIX filter above had already
+# removed the nscd legs — two independent causes of the same benign-gate
+# failure, runs 47205826265 and 47207091721). The harness normalizes every
+# AF_INET sockaddr to the canonical zero-padded spelling at capture:
+# address and port are preserved byte-for-byte, only the non-semantic
+# padding is rewritten. Since upstream PR #53 (Base-only) no per-peer rule
+# consumes the spelling, so the normalization is window hygiene + evidence
+# discipline rather than gate-critical; the pre-normalization spellings
+# are echoed below as evidence.
 # NOTE (run 47220911318): enriched records carry a bare SADDR= token in the
 # audisp suffix (SADDR={ saddr_fam=... }) — a zero-length-hex match under
 # the old 'saddr=[0-9a-f]*' pattern. Require at least one hex char so the
@@ -152,9 +159,9 @@ normalize_window() { # $1 = window file
   #    Wazuh auditd decoder family does not strip that suffix, so the
   #    SOCKADDR decoder swallowed it into the extracted srcip and the
   #    DECLARED upstream connect (10.96.100.40:8080, an egress CDB key in
-  #    BOTH spellings) fired connect-drift 100431 + sustained 100432 on the
-  #    BENIGN window — while the recorded corpus, whose records are raw
-  #    (same saddr spelling), stays silent. The suffix is a runner-side
+  #    BOTH spellings) fired the then-existing connect-drift chain
+  #    (100431 + sustained 100432) on the BENIGN window — while the recorded
+  #    corpus, whose records are raw (same saddr spelling), stayed silent. The suffix is a runner-side
   #    userspace rendering, not kernel truth; windows are normalized to the
   #    raw record shape (the corpus shape, and the shape the shipped
   #    decoders are written against).
@@ -220,11 +227,11 @@ grep -q 'key="sbob-connect-nginx-worker"' "$OUT/drift$SUFFIX.audit" 2>/dev/null 
 
 # safety assertion (TDS §4): every SOCKADDR in BOTH windows must be the
 # declared upstream or loopback — no other destination, ever. AF_UNIX
-# (saddr 0100) is local namespace IPC: it cannot leave the container, but
-# the Wazuh connect-decoder treats its saddr as a srcip outside the egress
-# CDB (100431 on a silent window, observed live run 47205826265), so
-# windows carry AF_INET only — an AF_UNIX SOCKADDR here means the capture
-# filter above broke and must fail loudly. The match is EXACT against the
+# (saddr 0100) is local namespace IPC: it cannot leave the container, and
+# the pre-Base-only connect-decoder treated its saddr as a srcip outside
+# the egress CDB (connect-drift on a silent window, observed live run
+# 47205826265), so windows carry AF_INET only — an AF_UNIX SOCKADDR here
+# means the capture filter above broke and must fail loudly. The match is EXACT against the
 # canonical zero-padded spelling: the runner kernel emits non-zero sin_zero
 # padding (run 47207091721 finding), which the normalize step above rewrites;
 # any saddr spelling that survives non-canonical (garbage padding, lowercase

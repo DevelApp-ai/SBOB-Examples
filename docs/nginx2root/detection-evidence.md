@@ -1,6 +1,6 @@
 # Scenario D detection evidence — NGINX2Root (CVE-2026-123007 + kernel SCTP LPE chain) vs SBoB detection
 
-**Milestone:** M9 (issue #15) — NGINX2Root detection replay, worker + host scope; M10 (issue #24) — the SCTP already-loaded silent window closed; M11 (issue #25) — container-aware attribution on the node-side observer.
+**Milestone:** M9 (issue #15) — NGINX2Root detection replay, worker + host scope; M10 (issue #24) — the SCTP already-loaded silent window closed; M11 (issue #25) — container-aware attribution on the node-side observer; M12 (issue #26) — cross-bundle rule shadowing fixed (upstream key-scoped bases + event-level egress), both-bundles single-manager gates restored, cross-bundle regression guard added.
 **Lane:** `.github/workflows/nginx-detection.yml` · **Harness:** `scenarios/nginx2root/`
 **Workload contracts:** `sbobs/workload/nginx-worker.yaml` (slot 4, band `1004xx`) · `sbobs/workload/node-host.yaml` (slot 5, band `1005xx`)
 
@@ -31,7 +31,7 @@ attribution fragment tags the live legs and the live gates replay them:
 | recon open `/etc/shadow` | 100421 + sensitive-file overlay **100401** (level 12) | 100422 / 100409 |
 | first SCTP socket → sctp module autoload (uid-0 modprobe, node-scoped key) | host-scope **100460** (fresh host only) | — |
 | the SCTP socket creation itself — worker uid 101, node-scoped key | **100465** (BOTH module states, M10) | — |
-| C2 callback (loopback stand-in) | **100431** | 100432 (8/120s) |
+| C2 callback (loopback stand-in) | **100430** — event-level egress base, level 3 (M12 pin: Base-only, upstream [SBoB #50](https://github.com/DevelApp-ai/Software-Bill-of-Behavior/issues/50)/PR #53; the per-peer drift chain 100431/100432 is removed upstream — the joined production event decodes no SOCKADDR-sourced field on wazuh 4.14.6) | — |
 
 Host scope (slot 5), recorded corpus `host-escape.audit` — plus, since M11, the
 live escape gate replays the window-scoped euid-tagged escape-sim window (same ruleset):
@@ -42,45 +42,62 @@ live escape gate replays the window-scoped euid-tagged escape-sim window (same r
 | uid-0 read `/etc/passwd` | **100521** | 100522 |
 | uid-0 read `/etc/shadow` | 100521 + overlay **100501** (level 12) | 100522 / 100509 |
 
-Gates: corpus-benign silent (×8, one session); corpus-drift expects
-100411/100421/100431/100401/100460 with sustained 100412/100422/100432 and
-asserts 100465 absent (the recorded M9 corpus predates the sctp-socket key —
-honest recorded-vs-live boundary); corpus-escape expects 100511/100521/100501
-with sustained 100512/100522; live benign REPLAYED SILENT on a now-REAL
-window (since M11 the attribution fragment tags the containerized workers'
-declared opens + the declared upstream connect — silence is non-vacuous
-declared-behavior proof); live drift fires 100460 iff the sctp autoload
-actually happened on this runner PLUS 100465 always PLUS the worker legs
-100411/100421/100431/100401 (M11 attribution fragment, container attribution
-proven per record by check_attribution.py); the deterministic already-loaded
-window (M10) must stay silent for 100460 and fire 100465 + the worker legs;
-the live escape gate replays the window-scoped euid-tagged escape-sim window
-(100511/100521/100501 + sustained 100512/100522). Safety: every SOCKADDR in every window is the
-declared upstream or loopback, in the canonical zero-padded CDB spelling
-(parity checker + TDS §4). Two live findings shaped the window discipline,
-both firing connect-drift 100431 on the benign window:
+Gates (M12 pin `e0271464`, all against the BOTH-BUNDLES single manager —
+the M9 host-only swap is retired): corpus-benign silent except the
+benign-allowed event-level egress base 100430, which fires on the window's
+DECLARED upstream connect (upstream `benignAllowedIds` analog; ×8, one
+session); corpus-drift expects 100411/100421/100430/100401/100460 with
+sustained 100412/100422 and asserts 100465 absent (the recorded M9 corpus
+predates the sctp-socket key — honest recorded-vs-live boundary);
+corpus-escape expects 100511/100521/100501 with sustained 100512/100522;
+live benign REPLAYED SILENT on a now-REAL window (since M11 the
+attribution fragment tags the containerized workers' declared opens + the
+declared upstream connect — silence on everything except the
+benign-allowed 100430 is non-vacuous declared-behavior proof); live drift
+fires 100460 iff the sctp autoload actually happened on this runner PLUS
+100465 always PLUS the worker legs 100411/100421/100430/100401 (M11
+attribution fragment, container attribution proven per record by
+check_attribution.py); the deterministic already-loaded window (M10) must
+stay silent for 100460 and fire 100465 + the worker legs; the live escape
+gate replays the window-scoped euid-tagged escape-sim window
+(100511/100521/100501 + sustained 100512/100522) against the same
+both-bundles ruleset; a cross-bundle regression guard installs ALL
+committed bundles (slots 2-5) in the same manager and asserts per-slot rule
+resolution with zero cross-slot firing. Since the M12 pin the harness
+replays auditd records as JOINED per-serial multi-line events (the
+production agent shape, upstream reassembly-lab census #50): the
+key-scoped bases decode `audit.key` + `audit.file.name` from the joined
+event, which a per-line replay cannot feed them. Safety: every SOCKADDR in
+every window is the declared upstream or loopback, in the canonical
+zero-padded spelling (parity checker + TDS §4). Two live findings shaped
+the window discipline, both firing the then-existing per-peer
+connect-drift rule on the benign window (both superseded for gate purposes
+by the Base-only redesign — the filters stay as window hygiene and honest
+history):
 - AF_UNIX local namespace IPC (the worker-uid NSS connects to
   /var/run/nscd/socket the M11 attribution fragment surfaces, first
   observed live run 47199515904) is FILTERED OUT at capture (run
   47205826265, the first run where the benign live gate executed — in M10
   its silence was vacuous because the inert exe-scoped fragment tagged
-  nothing): the Wazuh connect-decoder treats an AF_UNIX saddr as a srcip
-  outside the egress CDB.
+  nothing): the pre-Base-only connect-decoder treated an AF_UNIX saddr as
+  a srcip outside the egress CDB.
 - the runner kernel emits AF_INET SOCKADDR saddr= with NON-ZERO sockaddr_in
   padding (uninitialized sin_zero memory): a declared upstream connect
-  reads saddr=02001F900A606428<garbage>, which is not an egress CDB key
-  (the keys are the zero-padded 32-hex and truncated 16-hex spellings), so
-  the DECLARED peer itself fired 100431 even with the AF_UNIX legs already
-  filtered (run 47207091721). The harness normalizes every AF_INET sockaddr
-  to the canonical zero-padded spelling at capture — address and port
-  preserved byte-for-byte, only the non-semantic padding rewritten — and
-  the drift b5 fire of 100431 now happens for the right reason (canonical
-  C2 spelling absent from the CDB) rather than incidentally via padding
-  garbage.
+  reads saddr=02001F900A606428<garbage>, which was not an egress CDB key
+  (the keys were the zero-padded 32-hex and truncated 16-hex spellings),
+  so the DECLARED peer itself fired the then-existing connect-drift rule
+  even with the AF_UNIX legs already filtered (run 47207091721). The
+  harness normalizes every AF_INET sockaddr to the canonical zero-padded
+  spelling at capture — address and port preserved byte-for-byte, only
+  the non-semantic padding rewritten.
 The safety loop and parity checker fail loudly on any AF_UNIX in a window
 and on any non-canonical saddr spelling (exact match, not prefix). The
-sin_zero finding is upstream SBoB material: the exact-spelling egress CDB
-model is fragile against real-kernel padding garbage.
+sin_zero finding fed the upstream saddr-observability census
+([SBoB #50](https://github.com/DevelApp-ai/Software-Bill-of-Behavior/issues/50)):
+the exact-spelling egress CDB model was fragile against real-kernel padding
+garbage AND unobservable in the joined production event — the landed
+Base-only redesign (upstream PR #53) is the census-driven answer: the
+egress base alerts on the keyed connect event itself.
 
 ## Committed findings (honest gaps, not superhero claims)
 
@@ -112,7 +129,8 @@ model is fragile against real-kernel padding garbage.
    belongs to THIS container (pid-namespace procmap sampled live +
    pid-chain walk through the window's own exec records). The worker-scope
    rules now fire LIVE: 100411 (shell spawn), 100421 + overlay 100401
-   (recon), 100431 (C2), in both sctp module states. The host-scope
+   (recon), 100430 (C2, event-level egress base), in both sctp module
+   states. The host-scope
    escape-sim legs are tagged live by WINDOW-SCOPED euid rules (loaded only
    for the escape window; the live escape gate replays the captured window:
    100511/100521/100501 + sustained children). exe-scoped host rules were
@@ -139,6 +157,31 @@ model is fragile against real-kernel padding garbage.
    buys.
 3. **DNS-blind egress** (TDS §9.3) applies as in the other scenarios; the
    fixture uses numeric literals, so no resolver leg exists here.
+4. **Cross-bundle shadowing — root-caused upstream and fixed (M12, issue
+   #26).** The M9 finding: with both workload bundles (slots 4 and 5)
+   installed on one wazuh-manager, the opens base rules matched on record
+   type rather than audit key, so the lowest-slot open rule shadowed the
+   host one (run 44833195857); the egress base had the same class even
+   though the M9 corpus never hit it. Root cause and fix live upstream:
+   [Software-Bill-of-Behavior#50](https://github.com/DevelApp-ai/Software-Bill-of-Behavior/issues/50)
+   (the reassembly-lab census + decision), PR #52 (key-scoped bases, merged
+   by Lars) and PR #53 (Egress leg Base-only, squash `e0271464` — this
+   lane's pin since M12). Consequences landed here: every base matches its
+   workload's audit key, so both bundles coexist in ONE manager — the
+   host-only swap workaround is RETIRED and all gates including both
+   escape gates run against the both-bundles ruleset; the egress leg is
+   event-level (rule 100430 alerts on every sbob-connect event, declared
+   or not — benign-allowed in the gates, the upstream benignAllowedIds
+   analog); and a registry-driven regression guard installs ALL committed
+   bundles (slots 2-5) in the same manager each run and asserts per-slot
+   rule resolution with zero cross-slot firing, so a future slot-6+
+   bundle cannot reintroduce shadowing silently. Residual, stated
+   honestly: the joined-replay shape (records grouped per audit serial)
+   matches the production agent event, and multi-bundle coexistence is
+   proven per committed bundle pair the guard exercises — it does NOT
+   prove an arbitrary future bundle is well-formed, only that the
+   guard fails loudly if its rules shadow (the upstream fail-closed
+   multi-bundle lint remains a tracked decision item on #50).
 
 ## Run evidence
 
@@ -158,10 +201,11 @@ model is fragile against real-kernel padding garbage.
 | live gates (already-loaded window, deterministic) | PASS | 100460 silent (no module-load event exists), 100465 fired ALONE — the M10 silent window is closed; exe-scoped worker legs correctly absent (delta-7 analog); benign live silent |
 | corpus-escape (host, host-only ruleset) | PASS | 100511 + 100521 + overlay 100501 fired; sustained 100512/100522 fired |
 
-Recorded lane finding: with both bundles installed, the opens base rules match
-on record type (not key), so the lowest-slot open rule shadowed the host one —
-the escape gate therefore runs against the host-only ruleset (production
-shape: one workload's rules per agent group). Lane iterations recorded:
+Recorded lane finding (M9, since FIXED — see committed finding 4): with both
+bundles installed, the opens base rules matched on record type (not key), so
+the lowest-slot open rule shadowed the host one — the escape gate therefore
+ran against the host-only ruleset (production shape: one workload's rules per
+agent group) until M12. Lane iterations recorded:
 44833195857 / 44833913061 (shadowing, then the flattened sbob_* rule
 filename in the swap) / 44834477759 (M9 fully green incl. live 100460) /
 47067163973 (M10 increment 2, first-run green). Local pre-push proof: both
@@ -170,13 +214,34 @@ harness scripts syntax-checked; selector + checker proven against synthetic
 sctp-socket records (positive, wrong-uid negative, committed-corpus
 regression). -->
 
-<!-- M11 STAMP: pending the first fully green nginx-detection run with the
-     container-attribution fragment loaded (record-actuals-then-stamp
-     discipline; to be filled with the run URL and the m11-attribution /
-     m11-escape-live / m11-live-escape notice annotations). -->
+<!-- M11 STAMP: recorded from the lane's fully green run with the
+     container-attribution fragment loaded —
+     https://github.com/DevelApp-ai/SBOB-Examples/actions/runs/47224496594
+     (nginx-detection, PR #31, job 144675089731, 3m33s, success): the M11
+     gates all green on the first merged-state run —
+| gate | verdict | detail |
+|------|---------|--------|
+| workload capture + attribution pre-checks | PASS | b1/b2/b5 legs tagged by the attribution fragment (workload keys, uid 101); side effects present; benign drift-free |
+| M11 attribution check (pid-ns procmap + pid-chain) | PASS | every tagged record in both window pairs attributed to THIS container; the three worker legs each proven attributed |
+| live drift window | PASS | worker legs fire LIVE: 100411 + 100421 + 100431 + overlay 100401 (pre-M12 pin: per-peer connect drift), 100460 + 100465 on the fresh-host branch |
+| live escape window | PASS | escape-sim legs tagged live by window-scoped euid rules; 100511 + 100521 + overlay 100501 + sustained 100512/100522 fire LIVE |
+| mechanism probes (recorded per run) | PASS | auditctl rejects `-F cgroup=` (no cgroup rule field on mainline); `/proc/self/audit_containerid` absent on the runner kernel — observer-side pid-namespace attribution is the landed mechanism |
+Three diagnostic runs recorded the exe-vs-euid filter isolation on this
+runner kernel (47201875828 / 47203508132 / 47204555269: exe-only rules
+loaded res=1 but matched ZERO real syscalls; euid-only rules matched 28
+execve / 911 openat) and two benign-window connect findings
+(47205826265 AF_UNIX, 47207091721 sin_zero padding, both at the pre-Base-only
+pin) — all recorded in the harness comments and committed finding 2. -->
+
+<!-- M12 STAMP: pending the first fully green nginx-detection run at pin
+     e0271464 (record-actuals-then-stamp discipline; to be filled with the
+     run URL, the both-bundles escape gate verdicts, and the cross-bundle
+     guard verdicts for slots 2-5). -->
 
 
-Lane artifacts on every run: `nginx2root-telemetry` (transpile logs, build
-log, workload run logs, escape-sim + escape-capture logs, parity checks, the
-M11 attribution check + pid-namespace procmap, captured windows incl. the
-window-scoped euid-tagged escape window, gate logs).
+Lane artifacts on every run: `nginx2root-telemetry` (transpile logs incl.
+the M12 guard transpiles, build log, workload run logs, escape-sim +
+escape-capture logs, parity checks, the M11 attribution check +
+pid-namespace procmap, captured windows incl. the window-scoped
+euid-tagged escape window, gate logs, the M12 cross-bundle guard events
+and per-slot verdict logs).
