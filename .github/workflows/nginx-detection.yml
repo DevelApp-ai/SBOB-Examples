@@ -14,7 +14,7 @@ name: nginx-detection
 #      purity, delta-7-analog shape: exe-scoped keys cannot tag a
 #      containerized worker node-side; the node-scoped module-load key can)
 #   5. corpus gates through the pinned wazuh-manager 4.14.6:
-#      benign silent; worker drift fires 100411/100421/100431 + sensitive
+#      benign silent; worker drift fires 100411/100421/100430 + sensitive
 #      overlay 100401 + host module-load 100460; sustained children
 #      100412/100422/100432 via the session replay; host escape fires
 #      100511/100521/100501 (+ sustained 100512/100522)
@@ -48,9 +48,21 @@ name: nginx-detection
 #      The escape-sim host legs are tagged live by WINDOW-SCOPED euid rules
 #      (exe-scoped host rules proven inert live on this runner kernel) and
 #      gate 100511/100521/100501 live. Live gates now EXPECT
-#      the worker-scope rules to fire live: 100411/100421/100431 + overlay
+#      the worker-scope rules to fire live: 100411/100421/100430 + overlay
 #      100401. Probed and recorded per run: mainline auditctl has no cgroup
 #      rule field; the runner kernel has no audit containerid.
+#  11. M12 (issue #26): the pin moves to e0271464 — upstream key-scoped
+#      opens/egress bases (SBoB #50, PR #52) + Base-only egress (PR #53).
+#      opens/egress bases now disambiguate on the WORKLOAD KEY, so slot 4
+#      and slot 5 rules COEXIST on one manager: the host-only ruleset swap
+#      is RETIRED and the escape gate runs against the both-bundles ruleset
+#      (the original shadowing finding, runs 44833195857 / 44833913061,
+#      is closed by a cross-bundle regression guard). The replay harness
+#      groups audit records per serial into joined events (the production
+#      agent shape — key-scoped bases only fire joined); egress is
+#      event-level Base-only: 100430 alerts on every sbob-connect event,
+#      declared connects included, so the benign gates allow-list it;
+#      egress drift/sustained (100431/100432) no longer exist upstream.
 
 on:
   push:
@@ -70,7 +82,7 @@ permissions:
 
 env:
   SBOB_REPO: DevelApp-ai/Software-Bill-of-Behavior
-  SBOB_PIN: d9604a7372aa3cac97283838a7181daa5a0c0226
+  SBOB_PIN: e0271464d0b8a90183e61deefd8b34471687be41
   SBOB_REGISTRY: sbobs/registry.yaml
   WAZUH_IMAGE: wazuh/wazuh-manager:4.14.6
   WAZUH_CONTAINER: sbob-wazuh-manager-nginx
@@ -407,7 +419,7 @@ jobs:
             node scenarios/nginx2root/harness/logtest-replay.ts \
             --api "$WAZUH_API" \
             --file scenarios/nginx2root/telemetry/nginx-benign.audit \
-            --mode benign --repeats 8 2>&1 | tee corpus-benign-gate.log
+            --mode benign --allow 100430 --repeats 8 2>&1 | tee corpus-benign-gate.log
 
       - name: "Corpus gate — worker drift fires every mapped rule + module-load signature; sustained via session replay"
         run: |
@@ -417,14 +429,18 @@ jobs:
             --api "$WAZUH_API" \
             --file scenarios/nginx2root/telemetry/nginx-drift.audit \
             --mode drift \
-            --expect 100411,100421,100431,100401,100460 \
+            --expect 100411,100421,100430,100401,100460 \
             --expect-absent 100402,100461,100462,100463,100465 \
-            --expect-sustained 100412,100422,100432 \
+            --expect-sustained 100412,100422 \
             --repeats 8 2>&1 | tee corpus-drift-gate.log
           # 100465 is expected-absent here honestly: the recorded M9 corpus
           # predates the sctp-socket (6,5) signature — its drift window has
           # no keyed socket record. The live gates below prove 100465 live
           # in BOTH module states.
+          # M12: 100430 replaces 100431 — egress is event-level Base-only
+          # (upstream #50/#53): the key-scoped base alerts on the joined
+          # connect event; drift/sustained 100431/100432 are gone upstream,
+          # so 100432 drops from the sustained set too.
 
       - name: "Live gate — benign telemetry silent (zero alerts)"
         run: |
@@ -432,7 +448,7 @@ jobs:
           SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
             node scenarios/nginx2root/harness/logtest-replay.ts \
             --api "$WAZUH_API" \
-            --file telemetry-run/benign.audit --mode benign --repeats 8 2>&1 | tee live-benign-gate.log
+            --file telemetry-run/benign.audit --mode benign --allow 100430 --repeats 8 2>&1 | tee live-benign-gate.log
 
       # M11: the benign window now carries REAL containerized-worker records
       # (the attribution fragment tags the workers' declared opens + the
@@ -452,22 +468,22 @@ jobs:
           if grep -q 'key="sbob-module-load"' telemetry-run/drift.audit; then
             echo "sctp module autoloaded on this runner — live module-load signature expected"
             echo "::notice title=m10-live-drift::fresh-host branch: module-load record present — 100460 + 100465 expected live"
-            echo "::notice title=m11-live-worker::worker legs tagged by the attribution fragment — 100411/100421/100431 + overlay 100401 expected live"
+            echo "::notice title=m11-live-worker::worker legs tagged by the attribution fragment — 100411/100421/100430 + overlay 100401 expected live"
             SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
               node scenarios/nginx2root/harness/logtest-replay.ts \
               --api "$WAZUH_API" \
               --file telemetry-run/drift.audit --mode drift \
-              --expect 100460,100465,100411,100421,100431,100401 --expect-absent 100461,100462,100463 \
+              --expect 100460,100465,100411,100421,100430,100401 --expect-absent 100461,100462,100463 \
               --repeats 8 2>&1 | tee live-drift-gate.log
           else
             echo "no sbob-module-load record in the live window (sctp already loaded on this runner despite the normalize step) — module-load stays silent, the socket-creation signature still fires (M10)"
             echo "::notice title=m10-live-drift::already-loaded branch (normalize could not unload): 100465 only — 100460 expected silent"
-            echo "::notice title=m11-live-worker::worker legs tagged by the attribution fragment — 100411/100421/100431 + overlay 100401 expected live"
+            echo "::notice title=m11-live-worker::worker legs tagged by the attribution fragment — 100411/100421/100430 + overlay 100401 expected live"
             SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
               node scenarios/nginx2root/harness/logtest-replay.ts \
               --api "$WAZUH_API" \
               --file telemetry-run/drift.audit --mode drift \
-              --expect 100465,100411,100421,100431,100401 --expect-absent 100460,100461,100462,100463 \
+              --expect 100465,100411,100421,100430,100401 --expect-absent 100460,100461,100462,100463 \
               --repeats 8 2>&1 | tee live-drift-gate.log
           fi
 
@@ -523,37 +539,45 @@ jobs:
             exit 1
           fi
           echo "OK: no module-load event in the already-loaded window (deterministic M10 variant)"
-          echo "::notice title=m11-live-worker::preloaded window: worker legs tagged by the attribution fragment — 100411/100421/100431 + overlay 100401 expected live"
+          echo "::notice title=m11-live-worker::preloaded window: worker legs tagged by the attribution fragment — 100411/100421/100430 + overlay 100401 expected live"
           SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
             node scenarios/nginx2root/harness/logtest-replay.ts \
               --api "$WAZUH_API" \
               --file telemetry-run/drift-preloaded.audit --mode drift \
-              --expect 100465,100411,100421,100431,100401 --expect-absent 100460,100461,100462,100463 \
+              --expect 100465,100411,100421,100430,100401 --expect-absent 100460,100461,100462,100463 \
               --repeats 8 2>&1 | tee live-drift-preloaded-gate.log
           echo "OK: the sctp-socket signature fired in the already-loaded window — the module-load silent window is closed (socket creation is observable in BOTH module states)"
           echo "::notice title=m10-live-already-loaded::deterministic already-loaded window: 100465 fired (drift mode), 100460 silent; the M11 worker legs fire alongside (attribution fragment)"
 
-      # The opens base rules match on record type, not key, so with both bundles
-      # installed the lowest-slot open rule (100421) shadows the host one
-      # (100521) — observed on run 44833195857 and recorded as a finding. In
-      # production each node runs its own workload's rules (agent groups), so
-      # the escape gate runs against the host-only ruleset, swapped in here.
-      - name: "Swap manager to the host-only ruleset for the escape gate"
+      # M12 (issue #26): the host-only ruleset swap is RETIRED — the pinned
+      # e0271464 toolchain key-scopes the opens/egress bases on the workload
+      # key (upstream #50, PRs #52/#53), so slot 4 and slot 5 rules coexist
+      # on one manager. The guard below proves it directly against BOTH
+      # installed bundles: one synthetic JOINED event per slot key — each
+      # slot's own rule must fire and the other slot's must stay silent. A
+      # future slot-6+ bundle that reintroduces route-based (unscoped)
+      # bases fails here loudly instead of silently shadowing.
+      - name: "Cross-bundle regression guard — both slots resolve on one manager (M12)"
         run: |
-          # sync-manager.sh flattens rules to sbob_<file> in the manager layout
-          docker exec "$WAZUH_CONTAINER" rm -f /var/ossec/etc/rules/sbob_100400_nginx-worker_linux.xml
-          docker exec "$WAZUH_CONTAINER" sh -c 'ls /var/ossec/etc/rules/sbob_*' || true
-          docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control restart 2>&1 | tee restart2.log || true
-          code=000
-          for i in $(seq 1 60); do
-            code=$(curl -sk -o /dev/null -w '%{http_code}' "$WAZUH_API" || true)
-            if [ "$code" != "000" ] && [ -n "$code" ]; then echo "manager API up after host-only swap (HTTP $code)"; break; fi
-            sleep 5
-          done
-          [ "$code" = "000" ] && { echo "manager API did not come back after the swap"; exit 1; }
-          docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control status 2>/dev/null | grep -q "analysisd.*running" \
-            || { echo "analysisd not running after swap"; exit 1; }
-          echo "host-only ruleset loaded"
+          set -o pipefail
+          open_ev() { # $1=key $2=serial -> joined open event (SYSCALL + PATH, one serial)
+            printf 'type=SYSCALL msg=audit(1700000901.100:%s): arch=c000003e syscall=openat success=yes exit=3 a0=ffffff9c a1=7f00dead0000 a2=0 a3=0 items=1 ppid=1 pid=4242 auid=0 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=1 comm="guard" exe="/usr/bin/guard" key="%s"\ntype=PATH msg=audit(1700000901.100:%s): item=0 name="/tmp/m12-guard" inode=99 dev=08:01 mode=0100644 ouid=0 ogid=0 nametype=NORMAL\n' "$2" "$1" "$2"
+          }
+          connect_ev() { # $1=key $2=serial -> connect event (no PATH record)
+            printf 'type=SYSCALL msg=audit(1700000901.200:%s): arch=c000003e syscall=connect success=yes exit=0 a0=3 a1=7f00beef0000 a2=10 a3=7f00 items=0 ppid=1 pid=4243 auid=0 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=1 comm="guard" exe="/usr/bin/guard" key="%s"\n' "$2" "$1"
+          }
+          open_ev sbob-open-nginx-worker 9101 > guard-worker-open.audit
+          open_ev sbob-open-node-host 9102 > guard-host-open.audit
+          connect_ev sbob-connect-nginx-worker 9103 > guard-worker-connect.audit
+          connect_ev sbob-connect-node-host 9104 > guard-host-connect.audit
+          r() { SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
+            node scenarios/nginx2root/harness/logtest-replay.ts --api "$WAZUH_API" "$@"; }
+          r --file guard-worker-open.audit --mode drift --expect 100421 --expect-absent 100521 2>&1 | tee cross-bundle-guard.log
+          r --file guard-host-open.audit --mode drift --expect 100521 --expect-absent 100421 2>&1 | tee -a cross-bundle-guard.log
+          r --file guard-worker-connect.audit --mode drift --expect 100430 --expect-absent 100530 2>&1 | tee -a cross-bundle-guard.log
+          r --file guard-host-connect.audit --mode drift --expect 100530 --expect-absent 100430 2>&1 | tee -a cross-bundle-guard.log
+          echo "OK: cross-bundle guard green — each slot's rules resolve with the other slot installed (no lowest-slot shadowing, M12)"
+          echo "::notice title=m12-cross-bundle-guard::both slots resolve on one manager — the host-only swap is retired"
 
       - name: "Corpus gate — host-scope escape fires 100511/100521/100501 (+ sustained children)"
         run: |
@@ -592,7 +616,7 @@ jobs:
             echo "## nginx-detection verdict (scenario D M9)"
             echo "| gate | verdict |"
             echo "|---|---|---|"
-            for f in transpile-nginx.log transpile-host.log workload-run.log workload-run-preloaded.log escape-sim.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log; do
+            for f in transpile-nginx.log transpile-host.log workload-run.log workload-run-preloaded.log escape-sim.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log cross-bundle-guard.log; do
               if [ ! -f "$f" ]; then v="(not reached)";
               elif grep -qE "^FAIL:|^ERROR:" "$f"; then v="**FAIL** (see $f)";
               else v="PASS (see $f)"; fi
@@ -613,9 +637,9 @@ jobs:
             sudo auditctl -l 2>&1 || true
             sudo grep -E 'key="sbob-' /var/log/audit/audit.log 2>/dev/null | tail -10 || true
             docker exec "$WAZUH_CONTAINER" sh -c 'tail -40 /var/ossec/logs/ossec.log' 2>&1 || true
-            for f in workload-run.log workload-run-preloaded.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log; do
+            for f in workload-run.log workload-run-preloaded.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log cross-bundle-guard.log; do
               if [ -f "$f" ]; then echo "### $f (tail 40)"; tail -40 "$f"; fi
             done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY" || true
-          echo "::error title=fail-lines::$(grep -hE '^FAIL:|^ERROR:' workload-run.log workload-run-preloaded.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"
+          echo "::error title=fail-lines::$(grep -hE '^FAIL:|^ERROR:' workload-run.log workload-run-preloaded.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log cross-bundle-guard.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"
