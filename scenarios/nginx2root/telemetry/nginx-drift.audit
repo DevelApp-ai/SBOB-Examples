@@ -12,7 +12,12 @@
 #        module-load signature, node-scoped key sbob-module-load, uid=0
 #        modprobe; the LPE work itself is inside the kernel — invisible to
 #        userspace audit, recorded finding)
-#   connect 127.0.0.1:4446 (C2 stand-in)    -> 100431 (SBoB drift: connect ...)
+#   connect 127.0.0.1:4446 (C2 stand-in)    -> 100430 (SBoB egress event,
+#        event-level Base-only since upstream PR #53 / issue #50 — the
+#        joined production event decodes no SOCKADDR-sourced field on
+#        wazuh 4.14.6, so the base alerts on every sbob-connect event;
+#        the per-peer connect-drift chain 100431/100432 is removed
+#        upstream)
 #        egress[] declares only 10.96.100.40:8080
 
 type=SYSCALL msg=audit(1699999990.100:2001): arch=c000003e syscall=59 success=yes exit=0 items=2 ppid=2002 pid=3001 auid=4294967295 uid=101 gid=101 euid=101 suid=101 fsuid=101 egid=101 sgid=101 fsgid=101 tty=(none) ses=4294967295 comm="sh" exe="/bin/sh" subj=unconfined key="sbob-exec-nginx-worker"

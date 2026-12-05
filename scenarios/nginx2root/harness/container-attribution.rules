@@ -21,9 +21,12 @@
 ##   LANDED: euid-scoped  no exe filter (so overlay2 paths do not matter),
 ##                        worker-uid-scoped syscall rules REUSING the workload
 ##                        bundle's keys — the transpiled Wazuh rules then fire
-##                        on the live records (exec drift is key-based; open /
-##                        connect drift match record type and fire regardless)
-##                        — plus OBSERVER-SIDE container attribution:
+##                        on the live records (at the M12 pin every base is
+##                        key-scoped upstream, PR #52/#53: exec, open and
+##                        connect bases all match the audit key, and the
+##                        harness replays records as JOINED per-serial
+##                        events so audit.key + audit.file.name decode in
+##                        one event) — plus OBSERVER-SIDE container attribution:
 ##                        procmap-sample.sh snapshots the container's
 ##                        processes by pid-namespace inode (cgroupns-private
 ##                        runners hide the host cgroup path from
