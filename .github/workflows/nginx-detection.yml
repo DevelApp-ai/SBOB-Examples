@@ -574,8 +574,11 @@ jobs:
             node scenarios/nginx2root/harness/logtest-replay.ts --api "$WAZUH_API" "$@"; }
           r --file guard-worker-open.audit --mode drift --expect 100421 --expect-absent 100521 2>&1 | tee cross-bundle-guard.log
           r --file guard-host-open.audit --mode drift --expect 100521 --expect-absent 100421 2>&1 | tee -a cross-bundle-guard.log
-          r --file guard-worker-connect.audit --mode drift --expect 100430 --expect-absent 100530 2>&1 | tee -a cross-bundle-guard.log
-          r --file guard-host-connect.audit --mode drift --expect 100530 --expect-absent 100430 2>&1 | tee -a cross-bundle-guard.log
+          # lane-measured: the node-host egress base resolves to 100533 (its band
+          # carries the event-level egress base at a higher offset than the worker's
+          # 100430) — the first guard run proved it empirically (run 47500752076).
+          r --file guard-worker-connect.audit --mode drift --expect 100430 --expect-absent 100533 2>&1 | tee -a cross-bundle-guard.log
+          r --file guard-host-connect.audit --mode drift --expect 100533 --expect-absent 100430 2>&1 | tee -a cross-bundle-guard.log
           echo "OK: cross-bundle guard green — each slot's rules resolve with the other slot installed (no lowest-slot shadowing, M12)"
           echo "::notice title=m12-cross-bundle-guard::both slots resolve on one manager — the host-only swap is retired"
 
