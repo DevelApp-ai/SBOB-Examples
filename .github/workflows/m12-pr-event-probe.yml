@@ -1,0 +1,31 @@
+name: M12 pull_request-event probe (temporary diagnostics)
+
+# Temporary probe created 2026-12-05: push events were creating workflow runs
+# (see m12-actions-probe branch), but no runs were created for pull_request
+# synchronize events on PR #32 after ~07:30 UTC. This probe isolates the
+# pull_request event path. Remove before squash-merge.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  probe:
+    if: github.event.pull_request.number == 32
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report pull_request-event probe alive on PR 32
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ACTION: ${{ github.event.action }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          body="## M12 pull_request-event probe ALIVE
+          action=$ACTION head=$HEAD run=$RUN_URL at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          gh api "repos/$REPO/issues/32/comments" -f body="$body"
