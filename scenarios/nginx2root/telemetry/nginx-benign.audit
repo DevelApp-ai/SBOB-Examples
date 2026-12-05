@@ -1,5 +1,8 @@
 # Benign events: fully inside the nginx-worker SBoB (slot 4). None of these
-# should fire an sbob drift rule (expected: only the level-0 base chain).
+# may fire an sbob DRIFT rule (expected: the level-0 base chain, plus the
+# event-level egress base 100430 on the declared upstream connect —
+# benign-allowed in the gates since upstream PR #53 made the egress leg
+# Base-only: level 3, alerts on every sbob-connect event, declared or not).
 # uid=101 is the nginx worker user in the official image.
 
 type=SYSCALL msg=audit(1699999900.100:1001): arch=c000003e syscall=257 success=yes exit=3 items=1 ppid=1 pid=2001 auid=4294967295 uid=101 gid=101 euid=101 suid=101 fsuid=101 egid=101 sgid=101 fsgid=101 tty=(none) ses=4294967295 comm="nginx" exe="/usr/sbin/nginx" subj=unconfined key="sbob-open-nginx-worker"
