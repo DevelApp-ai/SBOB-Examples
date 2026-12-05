@@ -768,6 +768,35 @@ jobs:
               fi
             done
             echo ""
+            echo "### M11 attribution evidence (window heads + id/exec records + bounds + procmap)"
+            echo '```'
+            grep -E 'window bounds|capture\] (benign|drift)' workload-run.log 2>/dev/null | head -8 || true
+            for w in drift drift-preloaded; do
+              f="telemetry-run/$w.audit"
+              if [ -f "$f" ]; then
+                echo "--- $f: record count $(grep -c . "$f")"
+                echo "--- $f head -12:"
+                head -12 "$f"
+                echo "--- $f id SYSCALL records (first 3, full lines):"
+                grep 'exe="/usr/bin/id"' "$f" | grep type=SYSCALL | head -3
+                echo "--- $f sbob-exec records (first 6):"
+                grep 'key="sbob-exec-nginx-worker"' "$f" | grep type=SYSCALL | head -6
+              fi
+            done
+            echo "--- procmap head -4:"
+            head -4 telemetry-run/m11-procmap.txt 2>/dev/null || true
+            for w in drift drift-preloaded; do
+              f="telemetry-run/$w.audit"
+              if [ -f "$f" ]; then
+                sec=$(grep -m1 -oE 'msg=audit\([0-9]+' "$f" | grep -oE '[0-9]+$' || true)
+                if [ -n "$sec" ]; then
+                  echo "--- procmap samples in the $w window second ($sec, first 16):"
+                  grep "^$sec\." telemetry-run/m11-procmap.txt 2>/dev/null | head -16 || true
+                fi
+              fi
+            done
+            echo '```'
+            echo ""
             echo "### wazuh-manager ossec.log (tail 60)"
             echo '```'
             docker exec "$WAZUH_CONTAINER" sh -c 'tail -60 /var/ossec/logs/ossec.log' 2>&1 | head -c 3500
