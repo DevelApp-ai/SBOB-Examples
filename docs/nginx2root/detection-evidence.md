@@ -195,6 +195,16 @@ log, workload run logs, escape-sim + escape-capture logs, parity checks, the
 M11 attribution check + pid-namespace procmap, captured windows incl. the
 window-scoped euid-tagged escape window, gate logs).
 
-<!-- M12 STAMP: pending — this lane run at pin e0271464 (key-scoped bases +
-Base-only egress, both-bundles primary gate + cross-bundle regression
-guard, host-only swap retired) stamps here when fully green. -->
+<!-- M12 STAMP: recorded from the lane's fully green run
+     https://github.com/DevelApp-ai/SBOB-Examples/actions/runs/47506150328
+     (nginx-detection, PR #33 — M12, pin e0271464):
+| gate | verdict | detail |
+|------|---------|--------|
+| corpus-benign (--allow 100430) | PASS | zero disallowed alerts across 8 passes; the event-level egress base alerts on the declared connect and is allow-listed (Base-only, upstream #50) |
+| corpus-drift (worker, joined events) | PASS | 100411 + 100421 + 100430 + overlay 100401 + 100460 fired; sustained 100412/100422 fired; 100465 honestly absent (recorded M9 corpus predates the key) |
+| live gates (fresh + already-loaded windows) | PASS | worker legs + sctp signatures fire live with joined replay (100430 replacing 100431; 100432 dropped — removed upstream) |
+| cross-bundle regression guard (M12) | PASS | BOTH bundles installed: worker open -> 100421 (host silent), host open -> 100521 (worker silent), worker connect -> 100430 (host silent), host connect -> 100533 (worker silent) — no lowest-slot shadowing; the node-host egress base resolves at band offset 33 (lane-measured) |
+| corpus-escape + live escape (both-bundles ruleset, host-only swap RETIRED) | PASS | 100511 + 100521 + overlay 100501 fired with BOTH slots installed; sustained 100512/100522 fired |
+
+The host-only ruleset swap is retired: the escape gate proves the host rules
+resolve on the same manager that carries the worker bundle. -->
