@@ -94,6 +94,10 @@ on:
 
 permissions:
   contents: read
+  # M12 (issue #26): failure bridge posts gate-log tails as a PR comment
+  # (same self-reporting pattern as upstream reassembly-lab.yml) so failures
+  # are diagnosable from the PR conversation.
+  pull-requests: write
 
 env:
   SBOB_REPO: DevelApp-ai/Software-Bill-of-Behavior
@@ -737,3 +741,59 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY" || true
           echo "::error title=fail-lines::$(grep -hE '^FAIL:|^ERROR:' workload-run.log workload-run-preloaded.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log cross-bundle-guard-*.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"
+
+      - name: Report failure diagnostics to the pull request (failure bridge)
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set +e
+          {
+            echo "## nginx-detection failure diagnostics"
+            echo ""
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} (attempt ${{ github.run_attempt }})"
+            echo "SBoB pin: \`${SBOB_PIN}\` ; workdir file inventory (gate logs + telemetry-run):"
+            echo '```'
+            ls -la *.log 2>/dev/null | head -30
+            ls -la telemetry-run/ 2>/dev/null | tail -25
+            echo '```'
+            for f in workload-run.log workload-run-preloaded.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log cross-bundle-guard-*.log; do
+              if [ -f "$f" ]; then
+                echo ""
+                echo "### \`$f\` (tail 50)"
+                echo '```'
+                tail -50 "$f" | head -c 3000
+                echo '```'
+              fi
+            done
+            echo ""
+            echo "### wazuh-manager ossec.log (tail 60)"
+            echo '```'
+            docker exec "$WAZUH_CONTAINER" sh -c 'tail -60 /var/ossec/logs/ossec.log' 2>&1 | head -c 3500
+            echo '```'
+            echo ""
+            echo "### docker ps -a"
+            echo '```'
+            docker ps -a 2>&1 | head -10
+            echo '```'
+          } > diag.md 2>&1
+          # keep the comment inside the API limit
+          head -c 60000 diag.md > diag-capped.md 2>/dev/null || cp diag.md diag-capped.md
+          size=$(wc -c < diag-capped.md)
+          if [ "$size" -lt 50 ]; then
+            echo "no diagnostics collected (size=$size); skipping PR comment"
+            exit 0
+          fi
+          resp=$(jq -Rs '{body: .}' < diag-capped.md | curl -sS --max-time 30 -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+            --data-binary @-)
+          echo "$resp" | head -c 400
+          if echo "$resp" | grep -q '"id"'; then
+            echo "failure diagnostics posted to PR #${PR_NUMBER} (${size} chars)"
+          else
+            echo "posting failed; diag retained in step summary"
+          fi
