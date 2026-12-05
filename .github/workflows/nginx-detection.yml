@@ -637,6 +637,10 @@ jobs:
       - name: "M12 cross-bundle regression guard: all committed bundles in one manager (issue #26)"
         run: |
           set -o pipefail
+          # full step output is teed for the failure bridge (job logs are not
+          # fetchable through the GitHub App tooling; the bridge posts this
+          # file as a PR comment when the lane fails)
+          exec > >(tee cross-bundle-guard-main.log) 2>&1
           for w in python-ci-runner java-service; do
             node sbob-repo/src/cli.ts transpile --sbob "sbobs/workload/$w.yaml" \
               --out "dist/$w" --target linux --registry "$SBOB_REGISTRY" \
@@ -670,8 +674,17 @@ jobs:
             sleep 5
           done
           [ "$code" = "000" ] && { echo "manager API did not come back after the guard install"; exit 1; }
-          docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control status 2>/dev/null | grep -q "analysisd.*running" \
-            || { echo "analysisd NOT running with all bundles installed — a bundle broke the ruleset"; exit 1; }
+          # pipefail-safe status probe: the docker CLI relays the per-daemon
+          # status lines in multiple chunks; grep -q exits at the analysisd
+          # line, the CLI takes SIGPIPE on its remaining relay writes, and
+          # set -o pipefail turns that into a FALSE "not running" verdict
+          # (observed: PR #32 run 47492813587 failed ~2s after a clean
+          # 103133-rule reload with analysisd up; the same pattern is safe
+          # in the earlier wait step only because that step has no
+          # pipefail). Capture the status first, then grep the captured text.
+          guard_status="$(docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control status 2>/dev/null || true)"
+          printf '%s\n' "$guard_status" | grep -q "analysisd.*running" \
+            || { echo "analysisd NOT running with all bundles installed — a bundle broke the ruleset"; printf '%s\n' "$guard_status"; exit 1; }
           echo "all committed bundles loaded in one manager; asserting per-slot resolution"
           # registry-driven slot map (a newly committed bundle joins automatically)
           guard_map="$(grep -oE '^ *[a-z0-9-]+: \{slot: [0-9]+\}' "$SBOB_REGISTRY" | sed -E 's/: \{slot: / /; s/\}//')"
@@ -735,7 +748,7 @@ jobs:
             sudo auditctl -l 2>&1 || true
             sudo grep -E 'key="sbob-' /var/log/audit/audit.log 2>/dev/null | tail -10 || true
             docker exec "$WAZUH_CONTAINER" sh -c 'tail -40 /var/ossec/logs/ossec.log' 2>&1 || true
-            for f in workload-run.log workload-run-preloaded.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log cross-bundle-guard-*.log; do
+            for f in workload-run.log workload-run-preloaded.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log restart.log restart-guard.log transpile-python-ci-runner.log transpile-java-service.log cross-bundle-guard-*.log; do
               if [ -f "$f" ]; then echo "### $f (tail 40)"; tail -40 "$f"; fi
             done
             echo '```'
@@ -758,7 +771,7 @@ jobs:
             ls -la *.log 2>/dev/null | head -30
             ls -la telemetry-run/ 2>/dev/null | tail -25
             echo '```'
-            for f in workload-run.log workload-run-preloaded.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log cross-bundle-guard-*.log; do
+            for f in workload-run.log workload-run-preloaded.log escape-capture.log parity-check.log parity-check-preloaded.log attribution-check.log corpus-benign-gate.log corpus-drift-gate.log corpus-escape-gate.log live-benign-gate.log live-drift-gate.log live-drift-preloaded-gate.log live-escape-gate.log restart.log restart-guard.log transpile-python-ci-runner.log transpile-java-service.log cross-bundle-guard-*.log; do
               if [ -f "$f" ]; then
                 echo ""
                 echo "### \`$f\` (tail 50)"
