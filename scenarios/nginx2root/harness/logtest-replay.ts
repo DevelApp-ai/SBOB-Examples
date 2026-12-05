@@ -68,7 +68,7 @@ export function corpusLines(text: string): string[] {
  * event. The key-scoped sbob base rules require the joined shape.
  */
 export function groupAuditEvents(lines: readonly string[]): string[] {
-  const serialRe = /msg=audit\\(([0-9]+(?:\\.[0-9]+)?:\\d+)\\)/;
+  const serialRe = /msg=audit\(([0-9]+(?:\.[0-9]+)?:\d+)\)/;
   const groups = new Map<string, string[]>();
   const order: string[] = [];
   for (const line of lines) {
