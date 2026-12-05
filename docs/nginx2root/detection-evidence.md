@@ -233,10 +233,31 @@ execve / 911 openat) and two benign-window connect findings
 (47205826265 AF_UNIX, 47207091721 sin_zero padding, both at the pre-Base-only
 pin) — all recorded in the harness comments and committed finding 2. -->
 
-<!-- M12 STAMP: pending the first fully green nginx-detection run at pin
-     e0271464 (record-actuals-then-stamp discipline; to be filled with the
-     run URL, the both-bundles escape gate verdicts, and the cross-bundle
-     guard verdicts for slots 2-5). -->
+<!-- M12 STAMP: recorded from the lane's fully green run at pin e0271464 —
+     https://github.com/DevelApp-ai/SBOB-Examples/actions/runs/47494122588
+     (nginx-detection, PR #32, job 145593253119, success). Every gate ran
+     against the BOTH-BUNDLES single manager (the M9 host-only swap is
+     retired):
+| gate | verdict | detail |
+|------|---------|--------|
+| corpus-benign | PASS | zero alerts ×8 one session; benign-allowed 100430 fired on declared egress (event-level Base-only, upstream #50/#53) — the M12 acceptance shape |
+| corpus-drift (worker) | PASS | 100411 + 100421 + 100430 + overlay 100401 + host module-load 100460 fired; sustained 100412/100422 fired; 100402/100461/100462/100463/100465 honestly absent (the committed corpus predates the sctp-socket key) |
+| corpus-escape (host, BOTH-BUNDLES ruleset) | PASS | 100511 + 100521 + overlay 100501 fired; sustained 100512/100522 fired — the escape gate is green against the both-bundles ruleset for the first time since the M9 shadowing finding |
+| live gates (fresh-host window) | PASS | 100460 + 100465 + 100411 + 100421 + 100430 + 100401 fire LIVE |
+| live gates (already-loaded window, deterministic) | PASS | 100460 silent (no module-load event), 100465 + the worker legs fire; benign live silent with benign-allowed 100430 |
+| M11 attribution check | PASS | pid-ns procmap + pid-chain green in both window pairs at the ms-aligned (%3N) capture bounds |
+| M12 cross-bundle regression guard | PASS | all four committed bundles (slots 2-5) transpiled + installed into ONE manager — 103133 rules enabled, no ruleset rejection (ossec.log, guard iterations 47492813587/47493407038) — and every per-bundle synthetic event resolves its OWN slot's 100&lt;slot&gt;11/100&lt;slot&gt;21/100&lt;slot&gt;01 with zero cross-slot firing |
+Three diagnostic iterations preceded the green run, each root-caused from
+the failure-bridge PR comments (gate-log tails posted from the runner):
+47491957859 (attribution — ns-precision window bounds vs ms-truncated audit
+stamps silently cut the b1 parent exec record at the window head, breaking
+the pid-chain; fixed with %3N-aligned bounds), 47492813587 (guard status
+probe — docker-exec SIGPIPE under set -o pipefail flipped a clean 103133-rule
+reload into a false "analysisd NOT running"; capture-then-grep),
+47493407038 (guard event shape — the logtest verdict reports the
+highest-LEVEL winner per event, so an open /etc/shadow can never report the
+L9 drift parent under the L12 sensitive overlay; three winner-scoped events
+per bundle). -->
 
 
 Lane artifacts on every run: `nginx2root-telemetry` (transpile logs incl.
