@@ -78,6 +78,23 @@ name: nginx-detection
 #          (slots 2-5) in the same manager and asserts per-slot rule
 #          resolution with zero cross-slot firing, so a future slot-6+
 #          bundle cannot reintroduce shadowing silently
+#      Three lane iterations were root-caused through the failure bridge
+#      (the failure() step posts gate-log tails as a PR comment, mirroring
+#      upstream reassembly-lab self-reporting, because job logs are not
+#      fetchable through the GitHub App tooling):
+#        - window-boundary granularity: audit timestamps are ms-truncated
+#          but the capture bounds were ns-precision (%N) — same-ms window
+#          head records were silently cut, breaking the M11 pid-chain
+#          (run 47491957859); bounds are %3N-aligned now
+#        - pipefail + grep -q: docker exec relays per-daemon status lines
+#          in chunks; grep -q exits at the first match, the CLI takes
+#          SIGPIPE, and set -o pipefail flips a clean reload into a false
+#          "analysisd NOT running" (run 47492813587) — capture-then-grep
+#        - guard event shape: the logtest verdict reports the highest-LEVEL
+#          winner per event, so the drift legs need events whose winner is
+#          the drift rule itself (exec /bin/sh, open /etc/passwd) and the
+#          sensitive overlay needs its own /etc/shadow event
+#          (run 47493407038)
 
 on:
   push:
