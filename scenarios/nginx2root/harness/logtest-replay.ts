@@ -34,6 +34,16 @@
 //   node logtest-replay.ts --api https://localhost:55000 --pass wazuh \
 //     --file telemetry/drift.audit --mode drift \
 //     --expect 100463 --expect-absent 100411,100421,100431 --repeats 8
+//
+// M12 (issue #26, upstream SBoB #50): auditd records are GROUPED per audit
+// serial into ONE multi-line event before replay — the production agent
+// shape. The shipped auditd decoder family co-decodes audit.key +
+// audit.file.name in one event (replica-verified by SBoB reassembly-lab
+// PR #51), and the key-scoped sbob base/drift rules only fire on the
+// joined shape. --allow <ids> mirrors upstream benignAllowedIds: rule ids
+// allowed to alert on benign telemetry (the event-level egress base,
+// Base-only #50, alerts on every sbob-connect event, declared connects
+// included).
 // ---------------------------------------------------------------------------
 import { readFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
@@ -49,6 +59,33 @@ export function corpusLines(text: string): string[] {
     .split("\n")
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !l.startsWith("#"));
+}
+
+/**
+ * M12 (upstream #50): group auditd records of one serial into ONE multi-line
+ * event, joined with single newlines, exactly like a reassembled agent log
+ * entry. Lines without a serial stamp pass through unchanged as their own
+ * event. The key-scoped sbob base rules require the joined shape.
+ */
+export function groupAuditEvents(lines: readonly string[]): string[] {
+  const serialRe = /msg=audit\(([0-9]+(?:\.[0-9]+)?:\d+)\)/;
+  const groups = new Map<string, string[]>();
+  const order: string[] = [];
+  for (const line of lines) {
+    const m = serialRe.exec(line);
+    if (m === null) {
+      order.push(`__line__:${line.length}:${order.length}`);
+      groups.set(order[order.length - 1]!, [line]);
+      continue;
+    }
+    const key = m[1]!;
+    if (!groups.has(key)) {
+      groups.set(key, []);
+      order.push(key);
+    }
+    groups.get(key)!.push(line);
+  }
+  return order.map((k) => groups.get(k)!.join("\n"));
 }
 
 function asRecord(v: unknown): Record<string, unknown> | null {
@@ -276,11 +313,13 @@ interface CliConfig {
   expect: string[];
   expectAbsent: string[];
   expectSustained: string[];
+  /** benign-mode allow-list (upstream benignAllowedIds): ids allowed to alert on benign telemetry */
+  allow: string[];
   repeats: number;
 }
 
 function parseArgs(argv: readonly string[]): CliConfig | null {
-  const c: Partial<CliConfig> = { user: "wazuh", expect: [], expectAbsent: [], expectSustained: [], repeats: 8 };
+  const c: Partial<CliConfig> = { user: "wazuh", expect: [], expectAbsent: [], expectSustained: [], allow: [], repeats: 8 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     const next = (): string => {
@@ -302,6 +341,8 @@ function parseArgs(argv: readonly string[]): CliConfig | null {
       c.expectAbsent = next().split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--expect-sustained")
       c.expectSustained = next().split(",").map((s) => s.trim()).filter(Boolean);
+    else if (a === "--allow")
+      c.allow = next().split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--repeats") {
       const n = Number(next());
       if (!Number.isInteger(n) || n < 1) throw new Error("--repeats requires an integer >= 1");
@@ -332,12 +373,15 @@ async function main(): Promise<number> {
     console.error(`usage error: ${e instanceof Error ? e.message : String(e)}`);
     console.error(
       "usage: node logtest-replay.ts --api https://host:55000 --pass <secret> --file <window.audit> \\" +
-        "\n       --mode benign|drift [--expect 100111,...] [--expect-absent 100111,...] [--expect-sustained 100112,...] [--repeats 8]",
+        "\n       --mode benign|drift [--expect 100111,...] [--expect-absent 100111,...] [--expect-sustained 100112,...] [--allow 100430,...] [--repeats 8]",
     );
     return 2;
   }
 
-  const lines = corpusLines(readFileSync(cfg.file, "utf8"));
+  const rawLines = corpusLines(readFileSync(cfg.file, "utf8"));
+  // M12: group records per audit serial into ONE multi-line event (the
+  // production agent shape; the key-scoped rules only fire joined)
+  const lines = groupAuditEvents(rawLines);
   if (lines.length === 0) {
     if (cfg.mode === "benign") {
       // the honest node-side-observer shape (delta 7): the exe-scoped keys
@@ -354,7 +398,7 @@ async function main(): Promise<number> {
     console.error(`FAIL: ${cfg.file} contains no event lines`);
     return 1;
   }
-  console.log(`== [${cfg.file}] ${cfg.mode} mode: ${lines.length} event lines ==`);
+  console.log(`== [${cfg.file}] ${cfg.mode} mode: ${rawLines.length} lines -> ${lines.length} joined events (per audit serial, M12) ==`);
 
   let jwt: string;
   try {
@@ -378,9 +422,10 @@ async function main(): Promise<number> {
     const res = await replayCorpus(cfg.api, jwt, repeatLines(lines, cfg.repeats));
     await cleanSession(res);
     const uniqueAlerts = [...new Set(res.alertRuleIds)];
-    if (res.alertRuleIds.length > 0) {
+    const disallowed = [...new Set(res.alertRuleIds.filter((id) => !cfg.allow.includes(id)))];
+    if (disallowed.length > 0) {
       console.error(
-        `FAIL: benign telemetry generated alerts (${uniqueAlerts.join(", ")}) — the capture window contains drift`,
+        `FAIL: benign telemetry generated alerts (${disallowed.join(", ")}) — the capture window contains drift`,
       );
       console.error(`      all matched rule ids: ${[...new Set(res.ruleIds)].join(", ")}`);
       // diagnostics: WHICH window line fired each alert (annotation-visible)
@@ -389,12 +434,18 @@ async function main(): Promise<number> {
         console.error(`      alerting line: ${a.slice(0, 200)}`);
       }
       console.error(
-        `::error title=m11-benign-alerts::benign window fired ${uniqueAlerts.join(", ")} — first alerting lines: ${shown
+        `::error title=m11-benign-alerts::benign window fired ${disallowed.join(", ")} — first alerting lines: ${shown
           .map((a) => a.slice(0, 120))
           .join(" || ")
           .slice(0, 900)}`,
       );
       return 1;
+    }
+    const allowedAlerts = [...new Set(res.alertRuleIds.filter((id) => cfg.allow.includes(id)))];
+    if (allowedAlerts.length > 0) {
+      console.log(
+        `OK: allowed benign alerts fired (${allowedAlerts.join(", ")}) — benignAllowedIds: the event-level egress base alerts on declared connects too (Base-only, upstream #50)`,
+      );
     }
     console.log(
       `OK: benign telemetry silent across ${cfg.repeats} passes (${res.lineCount} lines/session, ` +
