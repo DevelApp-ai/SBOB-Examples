@@ -701,12 +701,27 @@ jobs:
               for v in 11 21 01; do absent="$absent,$((100000 + gslot*100 + v))"; done
             done <<< "$guard_map"
             absent="${absent#,}"
-            serial=$((serial + 1))
+            # three events per bundle, each asserting a DIFFERENT chain winner:
+            # the logtest verdict reports the highest-LEVEL matched rule per
+            # event, so each expected id needs an event where IT is the
+            # winner: exec /bin/sh (undeclared in every execs[] CDB) ->
+            # 100<slot>11; open /etc/passwd (undeclared, NON-sensitive) ->
+            # 100<slot>21; open /etc/shadow (undeclared, sensitive-file
+            # regex) -> 100<slot>01 — the L12 overlay outscores the L9 drift
+            # parent, so the shadow event can never report 100<slot>21
+            # (run 47493407038: fired during replay 100211,100201 with 100221
+            # "missing" — the shadow event's winner was the overlay).
+            # /bin/sh and /etc/passwd are undeclared in ALL FOUR committed
+            # SBoBs (execs CDBs + opens lists checked).
+            serial=$((serial + 1)); s1=$serial
+            serial=$((serial + 1)); s2=$serial
+            serial=$((serial + 1)); s3=$serial
             {
-              printf 'type=SYSCALL msg=audit(1700000000.100:%d): arch=c000003e syscall=59 success=yes exit=0 items=2 ppid=1 pid=9%03d auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="sh" exe="/bin/sh" subj=unconfined key="sbob-exec-%s"\n' "$serial" "$serial" "$name"
-              serial=$((serial + 1))
-              printf 'type=SYSCALL msg=audit(1700000000.200:%d): arch=c000003e syscall=257 success=yes exit=3 items=1 ppid=1 pid=9%03d auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="sh" exe="/bin/sh" subj=unconfined key="sbob-open-%s"\n' "$serial" "$serial" "$name"
-              printf 'type=PATH msg=audit(1700000000.200:%d): item=0 name="/etc/shadow" inode=1302 dev=fd:01 mode=0100000 ouid=0 ogid=0 rdev=00:00 nametype=NORMAL cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0\n' "$serial"
+              printf 'type=SYSCALL msg=audit(1700000000.100:%d): arch=c000003e syscall=59 success=yes exit=0 items=2 ppid=1 pid=9%03d auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="sh" exe="/bin/sh" subj=unconfined key="sbob-exec-%s"\n' "$s1" "$s1" "$name"
+              printf 'type=SYSCALL msg=audit(1700000000.200:%d): arch=c000003e syscall=257 success=yes exit=3 items=1 ppid=1 pid=9%03d auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="sh" exe="/bin/sh" subj=unconfined key="sbob-open-%s"\n' "$s2" "$s2" "$name"
+              printf 'type=PATH msg=audit(1700000000.200:%d): item=0 name="/etc/passwd" inode=1301 dev=fd:01 mode=0100644 ouid=0 ogid=0 rdev=00:00 nametype=NORMAL cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0\n' "$s2"
+              printf 'type=SYSCALL msg=audit(1700000000.300:%d): arch=c000003e syscall=257 success=yes exit=3 items=1 ppid=1 pid=9%03d auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="sh" exe="/bin/sh" subj=unconfined key="sbob-open-%s"\n' "$s3" "$s3" "$name"
+              printf 'type=PATH msg=audit(1700000000.300:%d): item=0 name="/etc/shadow" inode=1302 dev=fd:01 mode=0100000 ouid=0 ogid=0 rdev=00:00 nametype=NORMAL cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0\n' "$s3"
             } > "telemetry-run/guard-$name.audit"
             echo "-- slot $slot ($name): expect $((sid+11))/$((sid+21))/$((sid+01)); absent: $absent"
             SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
