@@ -219,12 +219,20 @@ async function putLog(
   // wazuh 4.14 LogtestRequest schema: {event, log_format, location, token?}
   // (same shape as the pinned SBoB repo's scripts/logtest-api.ts — the old
   // {log} payload is rejected with HTTP 400 "RequestBody is required").
-  // The captured windows are auditd syslog-format lines, so log_format is
-  // "syslog" like the recorded php corpora.
+  // M12 (issue #26) payload shape: the windows replay as JOINED per-serial
+  // multi-line events (the production agent shape), and the joined co-decode
+  // (audit.key from the SYSCALL record + audit.file.name from the PATH
+  // record in ONE decoded event — which the key-scoped bases require) is
+  // proven by the upstream reassembly lab (Software-Bill-of-Behavior issue
+  // #50, .github/workflows/reassembly-lab.yml) in exactly this payload
+  // shape: log_format "log" + location "/var/log/audit/audit.log". The
+  // pre-M12 harness shape (log_format "syslog" + a location label) was
+  // proven PER-LINE only; the first joined-harness lane run (47490635695)
+  // failed, so the harness now ships the lab-proven shape verbatim.
   const payload =
     sessionToken === null
-      ? { event: log, log_format: "syslog", location: "sbob-php2shell-live" }
-      : { event: log, log_format: "syslog", location: "sbob-php2shell-live", token: sessionToken };
+      ? { event: log, log_format: "log", location: "/var/log/audit/audit.log" }
+      : { event: log, log_format: "log", location: "/var/log/audit/audit.log", token: sessionToken };
   // explicit Content-Length (SBoB PR #45): node otherwise sends
   // Transfer-Encoding: chunked on a reused keep-alive socket, which the
   // 4.14 API rejects with HTTP 400 "RequestBody is required"
