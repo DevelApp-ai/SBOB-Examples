@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   dump:
-    if: github.event.pull_request.head.ref == 'm11-container-attribution'
+    if: github.event.pull_request.head.ref == 'm11-container-attribution' || github.event.pull_request.head.ref == 'vibe/m12-both-bundles'
     runs-on: ubuntu-latest
     steps:
     - name: Dump latest nginx-detection run failure details
