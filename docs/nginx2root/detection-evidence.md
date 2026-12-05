@@ -158,17 +158,31 @@ model is fragile against real-kernel padding garbage.
 | live gates (already-loaded window, deterministic) | PASS | 100460 silent (no module-load event exists), 100465 fired ALONE — the M10 silent window is closed; exe-scoped worker legs correctly absent (delta-7 analog); benign live silent |
 | corpus-escape (host, host-only ruleset) | PASS | 100511 + 100521 + overlay 100501 fired; sustained 100512/100522 fired |
 
-Recorded lane finding: with both bundles installed, the opens base rules match
-on record type (not key), so the lowest-slot open rule shadowed the host one —
-the escape gate therefore runs against the host-only ruleset (production
-shape: one workload's rules per agent group). Lane iterations recorded:
+Historical lane finding (M9 era, CLOSED by M12): with both bundles
+installed, the opens base rules matched on record type (not key), so the
+lowest-slot open rule shadowed the host one and the escape gate ran against
+a host-only ruleset. M12 (issue #26) closes it: the pin moves to e0271464
+(upstream SBoB #50, PRs #52 + #53), where the opens/egress bases are
+key-scoped on the workload key and egress is event-level Base-only, so
+slot 4 and slot 5 rules COEXIST on one manager — the host-only ruleset
+swap is RETIRED, the escape gate runs against the both-bundles ruleset
+(the original production-shape caveat is gone), and a cross-bundle
+regression guard (one synthetic joined event per slot key: each slot's
+own rule fires, the other slot stays silent) keeps a future slot-6+
+bundle from silently reintroducing the shadowing class. The replay
+harness groups audit records per serial into joined events (the
+production agent shape, replica-verified by SBoB reassembly-lab PR #51);
+egress drift/sustained (100431/100432) no longer exist upstream — the
+event-level egress base (100430, alerts on every sbob-connect event
+including declared connects) replaces 100431 in the drift expectations
+and the benign gates allow-list it. Lane iterations recorded:
 44833195857 / 44833913061 (shadowing, then the flattened sbob_* rule
 filename in the swap) / 44834477759 (M9 fully green incl. live 100460) /
 47067163973 (M10 increment 2, first-run green). Local pre-push proof: both
 workloads transpile at pin d9604a73 with the expected rule ids incl. 100465;
 harness scripts syntax-checked; selector + checker proven against synthetic
 sctp-socket records (positive, wrong-uid negative, committed-corpus
-regression). -->
+regression). M12 lane run at pin e0271464: see the M12 stamp below. -->
 
 <!-- M11 STAMP: pending the first fully green nginx-detection run with the
      container-attribution fragment loaded (record-actuals-then-stamp
@@ -180,3 +194,7 @@ Lane artifacts on every run: `nginx2root-telemetry` (transpile logs, build
 log, workload run logs, escape-sim + escape-capture logs, parity checks, the
 M11 attribution check + pid-namespace procmap, captured windows incl. the
 window-scoped euid-tagged escape window, gate logs).
+
+<!-- M12 STAMP: pending — this lane run at pin e0271464 (key-scoped bases +
+Base-only egress, both-bundles primary gate + cross-bundle regression
+guard, host-only swap retired) stamps here when fully green. -->
