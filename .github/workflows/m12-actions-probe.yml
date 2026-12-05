@@ -1,0 +1,34 @@
+name: M12 actions-probe (temporary diagnostics)
+
+# Temporary probe created 2026-12-05 while diagnosing why GitHub created no
+# workflow runs after ~07:30 UTC on the m12-cross-bundle-shadowing branch
+# (PR #32). If this run executes, it posts one comment on PR #32 so the
+# outcome is observable through the API. DELETE THIS BRANCH once the
+# nginx-detection lane is green again.
+
+on:
+  push:
+    branches: [m12-actions-probe]
+  workflow_dispatch: {}
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report probe alive on PR 32
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          body="## M12 Actions probe ALIVE
+          event=$EVENT sha=$SHA run=$RUN_URL at $(date -u +%Y-%m-%dT%H:%M:%SZ)
+          Actions run creation works for push events in this repository."
+          gh api "repos/$REPO/issues/32/comments" -f body="$body"
