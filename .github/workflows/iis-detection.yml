@@ -72,11 +72,11 @@ jobs:
           echo "PY=$PY" >> "$GITHUB_ENV"
           echo "using interpreter: $PY"
           tag=$("$PY" scenarios/iis2shell/harness/resolve_image.py --os ltsc2025 2>&1 | tee iis-image.log | tail -1)
-          if ! echo "$tag" | grep -qE '^4\.8\.[0-9.]*-[0-9]{8}-windowsservercore-ltsc2025$'; then
+          if ! echo "$tag" | grep -qE '^4\.8(\.[0-9]+)*-[0-9]{8}-windowsservercore-ltsc2025$'; then
             echo "no pre-patch ltsc2025 tag ($tag), falling back to ltsc2022"
             tag=$("$PY" scenarios/iis2shell/harness/resolve_image.py --os ltsc2022 2>&1 | tee -a iis-image.log | tail -1)
           fi
-          echo "$tag" | grep -qE '^4\.8\.[0-9.]*-[0-9]{8}-windowsservercore-ltsc[0-9]+$' \
+          echo "$tag" | grep -qE '^4\.8(\.[0-9]+)*-[0-9]{8}-windowsservercore-ltsc[0-9]+$' \
             || { echo "FAIL: could not resolve a pre-patch image tag, last output: $tag"; exit 1; }
           echo "IIS_LAB_IMAGE=mcr.microsoft.com/dotnet/framework/aspnet:$tag" >> "$GITHUB_ENV"
           echo "resolved lab image: $tag"
