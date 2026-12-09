@@ -21,3 +21,8 @@ ever replayed against the disposable lab container, never external hosts.
 Planned lanes: `iis-detection.yml` (Sysmon corpus + live telemetry through the
 transpiled windows bundle, slot 6 / band 1006xx, SBoB pinned at `e0271464`)
 and `iis-enforce.yml` (AppLocker enforcement in anger).
+
+Note: the slot-6 registry entry (`iis-w3wp`) is allocated here, but the
+workload manifest `sbobs/workload/iis-w3wp.yaml` lands in the workload PR
+together with the harness, so lanes that transpile registry workloads are
+unaffected until then.
