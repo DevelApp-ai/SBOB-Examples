@@ -84,8 +84,10 @@ jobs:
       - name: Download Sysmon 64
         shell: bash
         run: |
-          curl -sSL -o Sysmon64.exe https://live.sysinternals.com/Sysmon64.exe
+          set -o pipefail
+          curl -sSLf -o Sysmon64.exe https://live.sysinternals.com/Sysmon64.exe 2>&1 | tee sysmon-dl.log
           ls -la Sysmon64.exe
+          test -s Sysmon64.exe || { echo "FAIL: Sysmon64.exe empty/missing"; exit 1; }
 
       - name: Start the disposable IIS lab container (pre-patch image)
         shell: bash
@@ -96,12 +98,21 @@ jobs:
       - name: Install Sysmon + lab pages into the container
         shell: bash
         run: |
-          docker cp Sysmon64.exe "$LAB_CONTAINER:C:/Sysmon64.exe"
-          docker cp scenarios/iis2shell/harness/sysmon-config.xml "$LAB_CONTAINER:C:/sysmon-config.xml"
-          docker exec "$LAB_CONTAINER" C:\\Sysmon64.exe -accepteula -i C:\\sysmon-config.xml
-          docker cp scenarios/iis2shell/harness/lab.aspx "$LAB_CONTAINER:C:/inetpub/wwwroot/lab.aspx"
-          docker cp scenarios/iis2shell/harness/behaviors.aspx "$LAB_CONTAINER:C:/inetpub/wwwroot/behaviors.aspx"
-          docker exec "$LAB_CONTAINER" cmd /c "dir C:\inetpub\wwwroot"
+          set +e
+          {
+            docker ps -a
+            docker cp Sysmon64.exe "$LAB_CONTAINER:C:/Sysmon64.exe"; echo "cp-sysmon rc=$?"
+            docker cp scenarios/iis2shell/harness/sysmon-config.xml "$LAB_CONTAINER:C:/sysmon-config.xml"; echo "cp-cfg rc=$?"
+            docker exec "$LAB_CONTAINER" C:\\Sysmon64.exe -accepteula -i C:\\sysmon-config.xml; echo "sysmon-install rc=$?"
+            docker exec "$LAB_CONTAINER" C:\\Sysmon64.exe; echo "sysmon-version rc=$?"
+            docker cp scenarios/iis2shell/harness/lab.aspx "$LAB_CONTAINER:C:/inetpub/wwwroot/lab.aspx"; echo "cp-lab rc=$?"
+            docker cp scenarios/iis2shell/harness/behaviors.aspx "$LAB_CONTAINER:C:/inetpub/wwwroot/behaviors.aspx"; echo "cp-behav rc=$?"
+            docker exec "$LAB_CONTAINER" cmd /c "dir C:\inetpub\wwwroot"; echo "dir rc=$?"
+          } 2>&1 | tee install.log
+          set -e
+          grep -q "sysmon-install rc=0" install.log || { echo "FAIL: sysmon install did not return 0"; exit 1; }
+          grep -q "cp-lab rc=0" install.log || { echo "FAIL: lab.aspx copy failed"; exit 1; }
+          grep -q "cp-behav rc=0" install.log || { echo "FAIL: behaviors.aspx copy failed"; exit 1; }
 
       - name: Wait for IIS to answer
         shell: bash
@@ -170,7 +181,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          for f in iis-image.log poc.log export.log capture-gate.log; do
+          for f in iis-image.log sysmon-dl.log install.log poc.log export.log capture-gate.log; do
             if [ -f "$f" ]; then
               echo "::error title=iis-lab:$f::$(tail -6 "$f" | tr '\n' '~' | head -c 500)"
             fi
@@ -187,6 +198,8 @@ jobs:
           if-no-files-found: warn
           path: |
             iis-image.log
+            sysmon-dl.log
+            install.log
             poc.log
             export.log
             capture-gate.log
