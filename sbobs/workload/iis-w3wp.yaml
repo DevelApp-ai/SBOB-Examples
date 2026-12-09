@@ -1,0 +1,64 @@
+# ---------------------------------------------------------------------------
+# SBOB-EXAMPLES DEMO — scenario E (issue #35, M13) workload profile: a Windows
+# Server IIS container running classic ASP.NET on .NET Framework (worker
+# process w3wp.exe, app-pool identity) — the deployment shape NemesIIS
+# (CVE-2026-142748, CVSS 9.8, pre-auth RCE via code injection into the ASP.NET
+# dynamic-compilation pipeline, patched 2026-12-08, exploited in the wild
+# within hours, CISA KEV 2026-12-09) was demonstrated against. The CVE entry
+# vector (one crafted HTTP request path) is invisible to SBoB by nature: it is
+# a platform flaw in the ASP.NET runtime, not workload behavior (TDS 9.0/9.6).
+# The contract below is what post-RCE w3wp.exe behavior drifts against.
+#
+# Contract decisions (same honesty discipline as scenarios B/C/D):
+#   - execs: w3wp.exe only. An app pool never shells out in benign operation,
+#     so any cmd.exe / powershell.exe child of w3wp.exe is drift by definition.
+#   - opens: web root READ, IIS + .NET config reads, the dynamic-compilation
+#     cache write (C:\...\Temporary ASP.NET Files\* — benign; this is where
+#     NemesIIS's injected code is compiled, but the cache write itself is
+#     normal), log dir writes. A webshell dropped under wwwroot is an
+#     UNDECLARED write. Windows-lane caveat, recorded honestly: Sysmon EID 11
+#     is flag-blind (TDS 8.2 — opens[].flags are NOT evaluated on Windows), so
+#     the path rule cannot separate read from write there; the webshell-write
+#     leg is expected-silent on the Windows path rule and is caught one step
+#     later by the exec drift when the shell runs (same shape as scenario C's
+#     in-JVM defineClass leg).
+#   - egress: the declared internal backend only. A C2 callback to any other
+#     peer is drift (the loopback stand-in is never declared).
+#   - ingress: internet-facing on 80/443 by design — the pre-auth HTTP entry
+#     is the attack surface, not drift.
+#   - target: transpile with --target windows (Sysmon eventchannel codegen,
+#     M2; win.eventdata.* fields); enforcement leg is AppLocker (sbobctl
+#     enforce windows output).
+# ---------------------------------------------------------------------------
+apiVersion: sbob.k8sstormcenter.io/v1
+kind: SoftwareBillOfBehavior
+metadata:
+  name: iis-w3wp
+  namespace: web-tier
+  annotations:
+    sbob.spec-version: "0.0.4"
+spec:
+  imageID: mcr.microsoft.com/windows/servercore/iis:windowsservercore-ltsc2025@sha256:d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a2b3c4
+  execs:
+  - path: "C:\\Windows\\System32\\inetsrv\\w3wp.exe"
+    args: ["C:\\Windows\\System32\\inetsrv\\w3wp.exe", "-ap", "…"]
+  opens:
+  - flags: [O_RDONLY]
+    path: "C:\\inetpub\\wwwroot\\*"
+  - flags: [O_RDONLY]
+    path: "C:\\Windows\\System32\\inetsrv\\config\\*"
+  - flags: [O_RDONLY]
+    path: "C:\\Windows\\Microsoft.NET\\Framework64\\*\\*.config"
+  - flags: [O_RDONLY, O_WRONLY, O_CREAT]
+    path: "C:\\Windows\\Microsoft.NET\\Framework64\\*\\Temporary ASP.NET Files\\*"
+  - flags: [O_RDONLY, O_WRONLY, O_CREAT]
+    path: "C:\\inetpub\\logs\\*"
+  egress:
+  - identifier: internal-app-backend
+    type: internal
+    ipAddresses: [10.96.100.50/32]
+    ports: [{name: TCP-8080, protocol: TCP, port: 8080}]
+  ingress:
+  - identifier: internet
+    ipAddresses: [0.0.0.0/0]
+    ports: [{name: TCP-80, protocol: TCP, port: 80}, {name: TCP-443, protocol: TCP, port: 443}]
