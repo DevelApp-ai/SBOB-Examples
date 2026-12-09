@@ -1,6 +1,6 @@
 # TDS: SBOB-Examples — the agent-framework compromise, replayed against SBoB
 
-**Status:** v1.3 (2026-11-18; v1.3 generalizes the repo into a two-scenario verification harness and adds the PHP2Shell scenario, Lars's direction)
+**Status:** v1.4 (2026-12-09; adds scenario E NemesIIS, the first Windows target, issue #35 — v1.3 2026-11-18 generalized the repo into a two-scenario harness and added PHP2Shell, Lars's direction)
 **Repo:** DevelApp-ai/SBOB-Examples (public)
 **Spec owner:** Lars. **Delivery:** org decisions #26–#29 (squash merges, agents
 merge their own PRs when green with their own tests). Milestones tracked as
@@ -15,16 +15,19 @@ The repo's question (Lars, chat 2026-11-18):
 > Is SBoB good enough? Replay real compromises and measure, with committed
 > evidence, what each SBoB layer would have changed.
 
-Two compromise classes, deliberately different in entry vector:
+Five scenarios, deliberately different in entry vector and platform:
 
 | Scenario | Class | Entry vector | What SBoB engages |
 |---|---|---|---|
 | **A: agent-framework PyPI hijack** (2026-11-17) | supply-chain: a malicious release | unauthorized publish access; the attacker authors the artifact AND its corpus | supply-chain gates (fail-closed refusal, canary identification, scored diff), runtime detection, enforcement |
 | **B: PHP2Shell** (October 2026 PHP RCEs, CVE-2026-109618 / CVE-2026-109619) | runtime exploit: a CVE | memory corruption / stale global state; no release ever shipped | **no supply-chain gate** (honest row: there is no release to inspect); runtime drift detection (post-exploit behavior is drift by definition, whatever the CVE); enforcement (shell exec denied, webshell write denied, C2 connect blocked, memfd EPERM) |
+| **C: Java2Shell** (CVE-2026-114938) | runtime exploit: a CVE | JVM post-RCE behaviors on a Java 17 fixture | no supply-chain gate; runtime detection slot 3 (band 1003xx); in-JVM defineClass expected-silent |
+| **D: NGINX2Root** (CVE-2026-123007 + kernel SCTP LPE) | runtime exploit: a CVE + LPE | web-server worker compromise + host escape | no supply-chain gate; worker detection slot 4 (1004xx) + host-scope signature slot 5 (1005xx); kernel LPE invisible to userspace audit |
+| **E: NemesIIS** (CVE-2026-142748) | runtime exploit: platform code injection (CWE-94) in ASP.NET dynamic compilation | one pre-auth HTTP request; a stock IIS default site is enough | no supply-chain gate (limitation 9.0); **first Windows replay**: Sysmon eventchannel detection + AppLocker enforcement, slot 6 (band 1006xx) |
 
 The contrast is the point: which layers engage for which compromise class,
-and where each honestly does not reach. Milestones M1–M5 = scenario A;
-M6–M7 = scenario B.
+and where each honestly does not reach. Milestones M1–M5 = A; M6–M7 = B; M8 = C;
+M9–M10 = D; M13 = E.
 
 Per-layer effect for scenario A (2026-11-17):
 
@@ -133,6 +136,9 @@ scenarios/
                 C2 connect (loopback stand-in), memfd_create — executed FOR
                 REAL in the disposable container, not just replayed as logs
     telemetry/  captured auditd windows from harness runs (sbob.* JSONL)
+  iis2shell/   scenario E: NemesIIS (issue #35) — Windows IIS harness in a
+               disposable Windows container, Sysmon telemetry windows,
+               AppLocker enforcement lane
 upstream/
   corpus-1.26.0/   vendored microsoft/agent-framework pytest corpus at tag
                    python-1.26.0 (MIT; attribution headers preserved)
@@ -323,6 +329,41 @@ behavior against detection AND enforcement in a disposable container** — the
   compromise have been avoided" claim for scenario B with live-behavior
   evidence, not just corpus replay.
 
+### Scenario E: NemesIIS (M13, issue #35) — first Windows scenario
+
+Grounding: CVE-2026-142748 (CVSS 9.8), pre-auth RCE in IIS + classic ASP.NET
+on .NET Framework via code injection into the ASP.NET dynamic-compilation
+pipeline; patched 2026-12-08 (Dec 2026 Patch Tuesday), exploited in the wild
+within hours, CISA KEV 2026-12-09. Platform-level: a stock IIS default site
+is enough, no custom app. Lars's decision (chat 2026-12-09): Windows is an
+in-scope SBoB target — this scenario is the first end-to-end validation of
+the Windows detection (Sysmon eventchannel, M2 codegen) and Windows
+enforcement (AppLocker) legs against a real compromise.
+
+#### M13: NemesIIS replay — live Windows behavior harness + Sysmon detection + AppLocker enforcement
+- `scenarios/iis2shell/`: disposable Windows container (windows-2025 runner,
+  IIS + ASP.NET enabled, unpatched .NET Framework build for the exploit leg);
+  the harness replays the four post-exploit behavior shapes FOR REAL as
+  w3wp.exe children: (1) shell spawn (cmd.exe / powershell.exe), (2) webshell
+  drop into inetpub wwwroot, (3) C2 connect (loopback sink stand-in),
+  (4) file staging (certutil/download). Plus a benign run (normal request
+  serving, app-pool recycle).
+- `sbobs/workload/iis-w3wp.yaml`: slot 6 -> rule band 1006xx (registry entry).
+- Sysmon corpus in the `{"win": ...}` event shape (SBoB PR #44 lesson); the
+  detection lane replays live-captured Sysmon telemetry through the
+  transpiled windows bundle at the pinned SBoB SHA (`e0271464`).
+- Enforcement lane: `sbobctl enforce` windows leg (AppLocker policy) blocks
+  all four behaviors for real; benign unaffected.
+- Safety boundary unchanged (TDS §4): loopback-only sink, synthetic
+  fixtures, zero non-loopback sockets, watermark headers; the exploit is
+  only ever replayed against the disposable lab container.
+- Honest limitations recorded: no supply-chain layer (9.0 asymmetry); SBoB
+  sees damage, not the injection cause; kernel/exploit internals invisible
+  (M9 precedent); app-pool identity scope = w3wp.exe + children.
+- **Accept:** malicious harness telemetry fires the mapped 1006xx drift
+  rules, benign silent; AppLocker blocks all four behaviors live with the
+  benign run green; evidence committed under `docs/iis2shell/` with STAMP
+  sections; expected-verdict lane discipline (never permanently red).
 ## 7. CI lane design (org lessons applied)
 
 - **Expected-verdict assertions, never permanently red lanes:** gates run
@@ -388,6 +429,13 @@ behavior against detection AND enforcement in a disposable container** — the
    records the actual judgement numbers and the proposed
    credential-path ladder class (+5, capability-class) as the ask on the
    SBoB roadmap (`docs/supply-chain-evidence.md`).
+6. **Scenario E extends the same asymmetry to Windows (issue #35):** NemesIIS
+   is a platform code-injection CVE — no release shipped, so no supply-chain
+   layer (9.0 applies verbatim). SBoB's reach is the post-exploit contract:
+   w3wp.exe + children. The Windows/Sysmon detection lane and AppLocker
+   enforcement had no prior real-compromise replay; M13 is their first, and
+   any vacuous-green/loader defect found gets the M6/#42 treatment upstream
+   (fix the transpiler first, re-pin, go green for real).
 
 ## 10. References
 
@@ -396,6 +444,7 @@ behavior against detection AND enforcement in a disposable container** — the
 - Aikido: https://www.aikido.dev/blog/two-malicious-agent-framework-releases-hit-pypi-in-33-minutes
 - Upstream (tests vendored under MIT): https://github.com/microsoft/agent-framework
 - PHP2Shell grounding: https://github.com/DevelApp-ai/Software-Bill-of-Behavior/blob/main/docs/php2shell-scenario.md (CVE-2026-109618/109619, watchtowr FAQ, CISA KEV 2026-10-26)
+- NemesIIS (scenario E): Searchlight Cyber https://www.slcyber.io/research/nemesiis (+ writeup), VulnCheck https://www.vulncheck.com/blog/cve-2026-142748-nemesiis, Huntress https://www.huntress.com/blog/nemesiis-exploitation-iis-aspnet, BleepingComputer https://www.bleepingcomputer.com/news/security/nemesiis-flaw-exposes-microsoft-iis-servers-to-zero-click-attacks/
 - SBOB-Forge: https://github.com/DevelApp-ai/SBOB-Forge
 - Software-Bill-of-Behavior: https://github.com/DevelApp-ai/Software-Bill-of-Behavior
 - Adoption guide: https://github.com/DevelApp-ai/SBOB-Forge/blob/main/docs/adoption.md

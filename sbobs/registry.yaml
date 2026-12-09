@@ -13,3 +13,5 @@ workloads:
   # node-host (host-scope SBoB) slot 5 -> band 1005xx
   nginx-worker: {slot: 4}
   node-host: {slot: 5}
+  # scenario E (issue #35, M13): iis-w3wp slot 6 -> rule band 1006xx
+  iis-w3wp: {slot: 6}

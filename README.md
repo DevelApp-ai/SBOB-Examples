@@ -7,7 +7,7 @@ opinion:
 
 > Is SBoB good enough?
 
-Two scenarios, deliberately different compromise classes:
+Five scenarios, deliberately different compromise classes and platforms:
 
 - **Scenario A — supply-chain release:** the [2026-11-17 Microsoft
   `agent-framework` PyPI hijack](https://www.wiz.io/blog/malicious-version-of-microsofts-agent-framework-published-to-pypi)
@@ -22,6 +22,9 @@ Two scenarios, deliberately different compromise classes:
   demo tests the declared-contract defense — post-exploit behavior is drift
   by definition — with LIVE harness behaviors against detection and
   enforcement in a disposable container. Milestones M6-M7.
+- **Scenario C — runtime CVE exploit (JVM):** Java2Shell (CVE-2026-114938), post-RCE behaviors on a Java 17 fixture. Milestone M8 (issue #14).
+- **Scenario D — runtime CVE + LPE (web server):** NGINX2Root (CVE-2026-123007 + kernel SCTP LPE), worker and host scopes. Milestones M9-M10 (issue #15).
+- **Scenario E — runtime platform RCE (Windows/IIS):** NemesIIS (CVE-2026-142748), the first Windows scenario: Sysmon detection + AppLocker enforcement. Milestone M13 (issue #35), in progress.
 
 ## Scenario A: agent-framework PyPI hijack
 
@@ -89,6 +92,14 @@ not papered over ([docs/TDS.md](docs/TDS.md), limitation 9.0).
 | 1 | worker detection (slot 4) | The post-RCE chain runs for real as the nginx worker: 100411 (shell exec), 100421 + overlay 100401 (recon reads incl. `/etc/shadow`), 100431 (C2 connect), sustained children on the session replay; benign silent |
 | 2 | host signature + escape (slot 5) | first SCTP socket autoloads the sctp module → host-scope module-load 100460; the post-escape root shell shape fires host-scope 100511/100521/100501 on the recorded corpus. The kernel LPE work itself is invisible to userspace audit — committed finding. Issue #15, evidence: [docs/nginx2root/detection-evidence.md](docs/nginx2root/detection-evidence.md) |
 
+## Scenario E: NemesIIS (CVE-2026-142748) — first Windows target
+
+| # | Defense | What the demo will prove (issue #35, in progress) |
+|---|---------|----------------------|
+| 1 | **Runtime detection (Windows/Sysmon lane)** | A live harness performs the four post-exploit behaviors (w3wp child shell spawn, webshell drop into inetpub, loopback C2, file staging) for real on a disposable Windows IIS container; the transpiled windows bundle (slot 6, band 1006xx) fires the mapped drift rules on REAL captured Sysmon telemetry; benign stays silent. |
+| 2 | **Enforcement in anger (AppLocker)** | The `sbobctl enforce` windows leg (AppLocker policy) blocks all four behaviors for real; benign request serving is unaffected. |
+
+Same stated asymmetry as scenario B ([docs/TDS.md](docs/TDS.md), limitation 9.0): a platform CVE ships no release, so there is no supply-chain layer; SBoB's reach is the post-exploit contract of w3wp.exe + children.
 ## Run the demos
 
 Everything is loopback-only; the CI asserts that no non-loopback socket is
@@ -115,6 +126,8 @@ The layer lanes run in CI on push/PR (watch them under
 | Scenario B: PHP2Shell enforcement | `php-enforce.yml` | all four post-exploit behaviors blocked live under Enforce, benign unaffected — [docs/php2shell/enforce-evidence.md](docs/php2shell/enforce-evidence.md) |
 | Scenario C: Java2Shell detection | `java-detection.yml` | 100311/100321/100331 fire on the harness corpus, sustained children via session replay, benign silent — [docs/java2shell/detection-evidence.md](docs/java2shell/detection-evidence.md) |
 | Scenario D: NGINX2Root detection | `nginx-detection.yml` | worker 100411/100421/100431 + 100401, host module-load 100460 + escape 100511/100521/100501, benign silent — [docs/nginx2root/detection-evidence.md](docs/nginx2root/detection-evidence.md) |
+| Scenario E: NemesIIS detection (planned) | `iis-detection.yml` | slot 6 (1006xx) rules fire on live Sysmon post-exploit telemetry, benign silent — issue #35 |
+| Scenario E: NemesIIS enforcement (planned) | `iis-enforce.yml` | AppLocker blocks all four behaviors live, benign unaffected — issue #35 |
 
 The full incident narrative — real 2026-11-17 timeline side-by-side with the
 demo, each layer mapped to "what would have happened when", limitations
@@ -131,6 +144,7 @@ scenarios/agent-framework/   reconstruction of the PyPI hijack (safety policy, T
   fixtures/          synthetic credential tree (no real secrets, ever)
   php2shell/           post-exploit behavior harness + captured telemetry
   java2shell/          scenario C: Java 17 service fixture + post-RCE harness
+  iis2shell/           scenario E: NemesIIS Windows IIS harness (issue #35)
 upstream/corpus-1.26.0/  the REAL microsoft/agent-framework pytest corpus,
                          vendored at tag python-1.26.0 (MIT) - the baseline
                          profile is generated from upstream's own tests
