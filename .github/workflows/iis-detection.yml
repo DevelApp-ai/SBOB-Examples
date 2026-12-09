@@ -56,6 +56,10 @@ jobs:
   iis-lab:
     runs-on: windows-2025
     timeout-minutes: 45
+    env:
+      # Git Bash (MSYS2) would otherwise mangle wevtutil's /f:json /c:5000 /rd:true
+      # and cmd's /c into Windows paths
+      MSYS_NO_PATHCONV: "1"
     steps:
       - name: Checkout SBOB-Examples
         uses: actions/checkout@v4
@@ -64,8 +68,16 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python3 scenarios/iis2shell/harness/resolve_image.py 2>&1 | tee iis-image.log
-          tag=$(tail -1 iis-image.log)
+          PY=$(command -v python || command -v python3)
+          echo "PY=$PY" >> "$GITHUB_ENV"
+          echo "using interpreter: $PY"
+          tag=$("$PY" scenarios/iis2shell/harness/resolve_image.py --os ltsc2025 2>&1 | tee iis-image.log | tail -1)
+          if ! echo "$tag" | grep -qE '^4\.8\.[0-9.]*-[0-9]{8}-windowsservercore-ltsc2025$'; then
+            echo "no pre-patch ltsc2025 tag ($tag), falling back to ltsc2022"
+            tag=$("$PY" scenarios/iis2shell/harness/resolve_image.py --os ltsc2022 2>&1 | tee -a iis-image.log | tail -1)
+          fi
+          echo "$tag" | grep -qE '^4\.8\.[0-9.]*-[0-9]{8}-windowsservercore-ltsc[0-9]+$' \
+            || { echo "FAIL: could not resolve a pre-patch image tag, last output: $tag"; exit 1; }
           echo "IIS_LAB_IMAGE=mcr.microsoft.com/dotnet/framework/aspnet:$tag" >> "$GITHUB_ENV"
           echo "resolved lab image: $tag"
 
@@ -121,7 +133,7 @@ jobs:
         run: |
           D0=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
           # PoC leg is WARN-not-fail on the marker side effect (patched/404 is honest)
-          python3 scenarios/iis2shell/exploit/nemesiis_poc.py \
+          "$PY" scenarios/iis2shell/exploit/nemesiis_poc.py \
             --target "http://127.0.0.1:$LAB_PORT" 2>&1 | tee poc.log || true
           docker exec "$LAB_CONTAINER" cmd /c "if exist C:\inetpub\wwwroot\nemesiis-proof.aspx (echo MARKER-PRESENT: code executed in w3wp) else (echo MARKER-ABSENT: patched or shape mismatch)"
           # post-exploit behaviors driven through the worker process
@@ -139,7 +151,7 @@ jobs:
           docker exec "$LAB_CONTAINER" wevtutil qe Microsoft-Windows-Sysmon/Operational /f:json /c:5000 /rd:true > sysmon-dump.json
           wc -c sysmon-dump.json
           mkdir -p telemetry-run
-          python3 scenarios/iis2shell/harness/export-sysmon.py \
+          "$PY" scenarios/iis2shell/harness/export-sysmon.py \
             --outdir telemetry-run --raw-json sysmon-dump.json \
             --benign-start "$B0" --benign-end "$B1" \
             --drift-start "$D0" --drift-end "$D1" 2>&1 | tee export.log
@@ -148,10 +160,24 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python3 scenarios/iis2shell/harness/check_capture_win.py \
+          "$PY" scenarios/iis2shell/harness/check_capture_win.py \
             telemetry-run/benign.win.jsonl telemetry-run/drift.win.jsonl \
             scenarios/iis2shell/telemetry/iis-benign.win.jsonl \
             scenarios/iis2shell/telemetry/iis-drift.win.jsonl 2>&1 | tee capture-gate.log
+
+      - name: Failure diagnostics (public annotations + artifact logs)
+        if: failure()
+        shell: bash
+        run: |
+          set +e
+          for f in iis-image.log poc.log export.log capture-gate.log; do
+            if [ -f "$f" ]; then
+              echo "::error title=iis-lab:$f::$(tail -6 "$f" | tr '\n' '~' | head -c 500)"
+            fi
+          done
+          docker ps -a 2>&1 | head -6 || true
+          docker logs --tail 25 "$LAB_CONTAINER" 2>&1 | head -30 || true
+          echo "::error title=iis-lab:docker::$(docker logs --tail 25 "$LAB_CONTAINER" 2>&1 | tr '\n' '~' | head -c 600)"
 
       - name: Upload telemetry artifacts
         if: always()
