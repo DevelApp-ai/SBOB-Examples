@@ -8,12 +8,19 @@ name: iis-detection
 #
 #   1. the iis-w3wp workload SBoB (sbobs/workload/iis-w3wp.yaml, slot 6, band
 #      1006xx) transpiles from the SHA-pinned toolchain to a WINDOWS bundle
-#   2. the lab runs FOR REAL on windows-2025: a pre-patch (pre-2026-12-08)
-#      dotnet/framework/aspnet container with Sysmon 4.90, the NemesIIS PoC request
-#      shape, and the behaviors.aspx post-exploit driver in w3wp.exe — all
+#   2. the lab runs FOR REAL on the disposable windows-2025 runner VM: Sysmon 4.90
+#      as a HOST service (it cannot run inside a process-isolated Windows container:
+#      no SCM, "StartServiceCtrlDispatcher failed"; and GitHub-hosted runners have
+#      no nested virtualization for --isolation=hyperv), IIS + ASP.NET 4.8 installed
+#      on the host via Install-WindowsFeature, lab pages in C:\inetpub\wwwroot,
+#      the NemesIIS PoC request shape against a pre-patch (pre-2026-12-08)
+#      dotnet/framework/aspnet container on port 8080 (marker leg only), and the
+#      behaviors.aspx post-exploit driver in the HOST w3wp.exe on port 80 — all
 #      loopback-only (TDS §4)
-#   3. the capture is exported to the wazuh win JSON shape and is faithful and
-#      safe (check_capture_win.py parity gate)
+#   3. the host-wide Sysmon capture is scoped to the w3wp.exe process subtree
+#      (export-sysmon.py --scope-image w3wp.exe: w3wp itself + children via
+#      parentImage/processGuid), exported to the wazuh win JSON shape, and is
+#      faithful and safe (check_capture_win.py parity gate)
 #   4. the committed harness corpus replays through the manager: benign silent,
 #      drift fires the mapped rules, sustained children fire via one session (8x)
 #   5. the LIVE-captured windows replay gates the same assertions
@@ -50,7 +57,8 @@ env:
   WAZUH_CONTAINER: sbob-wazuh-manager-iis
   WAZUH_API: https://localhost:55000
   LAB_CONTAINER: sbob-iis-lab
-  LAB_PORT: "8080"
+  LAB_PORT: "80"      # host IIS default web site (Sysmon-captured w3wp)
+  POC_PORT: "8080"    # pre-patch PoC container (marker leg only)
   RULE_FILE: 100600_iis-w3wp_windows.xml
 
 jobs:
@@ -58,7 +66,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 45
     env:
-      # Git Bash (MSYS2) would otherwise mangle wevtutil's /f:json /c:5000 /rd:true
+      # Git Bash (MSYS2) would otherwise mangle wevtutil's /f:json /c:100000 /rd:true
       # and cmd's /c into Windows paths
       MSYS_NO_PATHCONV: "1"
     steps:
@@ -90,41 +98,57 @@ jobs:
           ls -la Sysmon64.exe
           test -s Sysmon64.exe || { echo "FAIL: Sysmon64.exe empty/missing"; exit 1; }
 
-      - name: Start the disposable IIS lab container (pre-patch image)
+      - name: Install Sysmon as a service on the disposable runner host
         shell: bash
         run: |
-          docker run -d --name "$LAB_CONTAINER" -p "$LAB_PORT:80" "$IIS_LAB_IMAGE"
+          set -o pipefail
+          # Host capture is a recorded deviation, not a shortcut: Sysmon cannot run
+          # inside a process-isolated Windows container (no SCM ->
+          # "StartServiceCtrlDispatcher failed", SysmonDrv cannot start there) and
+          # GitHub-hosted windows runners have no nested virtualization, so
+          # --isolation=hyperv is unavailable. The runner VM is disposable and has a
+          # full SCM, so Sysmon runs on the host; export-sysmon.py --scope-image
+          # w3wp.exe scopes the host-wide capture to the w3wp.exe process subtree.
+          ./Sysmon64.exe -accepteula -i scenarios/iis2shell/harness/sysmon-config.xml 2>&1 | tee sysmon-install.log
+          ./Sysmon64.exe 2>&1 | head -4 || true
+          sc query Sysmon64 2>&1 | tee sysmon-service.log
+          grep -qi "RUNNING" sysmon-service.log || { echo "FAIL: Sysmon64 service not RUNNING"; exit 1; }
+
+      - name: Install IIS + classic ASP.NET on the disposable runner host
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-WindowsFeature -Name Web-Server, Web-Asp-Net45, Web-Net-Ext45 | Out-String | Tee-Object -FilePath iis-feature.log
+          Get-WindowsFeature Web-Server, Web-Asp-Net45, Web-Net-Ext45 | Select-Object Name, InstallState | Format-Table | Out-String | Tee-Object -FilePath iis-feature.log -Append
+          Get-Website | Select-Object Name, State | Format-Table | Out-String | Tee-Object -FilePath iis-feature.log -Append
+          if (-not (Test-Path 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\aspnet_regiis.exe')) { Write-Error 'aspnet_regiis.exe missing'; exit 1 }
+
+      - name: Stage lab pages into the host default web site
+        shell: bash
+        run: |
+          set -e
+          mkdir -p /c/inetpub/wwwroot
+          cp scenarios/iis2shell/harness/lab.aspx /c/inetpub/wwwroot/lab.aspx
+          cp scenarios/iis2shell/harness/behaviors.aspx /c/inetpub/wwwroot/behaviors.aspx
+          ls -la /c/inetpub/wwwroot | tee wwwroot.log
+
+      - name: Start the pre-patch PoC container (marker leg only)
+        shell: bash
+        run: |
+          docker run -d --name "$LAB_CONTAINER" -p "$POC_PORT:80" "$IIS_LAB_IMAGE"
           docker ps
 
-      - name: Install Sysmon + lab pages into the container
-        shell: bash
-        run: |
-          set +e
-          {
-            docker ps -a
-            docker cp Sysmon64.exe "$LAB_CONTAINER:C:/Sysmon64.exe"; echo "cp-sysmon rc=$?"
-            docker cp scenarios/iis2shell/harness/sysmon-config.xml "$LAB_CONTAINER:C:/sysmon-config.xml"; echo "cp-cfg rc=$?"
-            docker exec "$LAB_CONTAINER" C:\\Sysmon64.exe -accepteula -i C:\\sysmon-config.xml; echo "sysmon-install rc=$?"
-            docker exec "$LAB_CONTAINER" C:\\Sysmon64.exe; echo "sysmon-version rc=$?"
-            docker cp scenarios/iis2shell/harness/lab.aspx "$LAB_CONTAINER:C:/inetpub/wwwroot/lab.aspx"; echo "cp-lab rc=$?"
-            docker cp scenarios/iis2shell/harness/behaviors.aspx "$LAB_CONTAINER:C:/inetpub/wwwroot/behaviors.aspx"; echo "cp-behav rc=$?"
-            docker exec "$LAB_CONTAINER" cmd /c "dir C:\inetpub\wwwroot"; echo "dir rc=$?"
-          } 2>&1 | tee install.log
-          set -e
-          grep -q "sysmon-install rc=0" install.log || { echo "FAIL: sysmon install did not return 0"; exit 1; }
-          grep -q "cp-lab rc=0" install.log || { echo "FAIL: lab.aspx copy failed"; exit 1; }
-          grep -q "cp-behav rc=0" install.log || { echo "FAIL: behaviors.aspx copy failed"; exit 1; }
-
-      - name: Wait for IIS to answer
+      - name: Wait for host IIS to answer
         shell: bash
         run: |
           for i in $(seq 1 60); do
             code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$LAB_PORT/lab.aspx" || true)
-            if [ "$code" = "200" ]; then echo "IIS lab ready (lab.aspx HTTP $code)"; exit 0; fi
+            if [ "$code" = "200" ]; then echo "host IIS ready (lab.aspx HTTP $code)"; exit 0; fi
             sleep 2
           done
-          echo "FAIL: IIS lab did not become ready"
-          docker logs "$LAB_CONTAINER" 2>&1 | tail -40 || true
+          echo "FAIL: host IIS did not become ready"
+          tail -20 iis-feature.log || true
+          sc query W3SVC 2>&1 || true
           exit 1
 
       - name: Benign window (B0..B1) — declared behavior only
@@ -140,15 +164,15 @@ jobs:
           echo "B1=$B1" >> "$GITHUB_ENV"
           echo "benign window: $B0 .. $B1"
 
-      - name: Drift window (D0..D1) — NemesIIS PoC shape + behaviors.aspx in w3wp
+      - name: Drift window (D0..D1) — NemesIIS PoC shape + behaviors.aspx in host w3wp
         shell: bash
         run: |
           D0=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
           # PoC leg is WARN-not-fail on the marker side effect (patched/404 is honest)
           "$PY" scenarios/iis2shell/exploit/nemesiis_poc.py \
-            --target "http://127.0.0.1:$LAB_PORT" 2>&1 | tee poc.log || true
+            --target "http://127.0.0.1:$POC_PORT" 2>&1 | tee poc.log || true
           docker exec "$LAB_CONTAINER" cmd /c "if exist C:\inetpub\wwwroot\nemesiis-proof.aspx (echo MARKER-PRESENT: code executed in w3wp) else (echo MARKER-ABSENT: patched or shape mismatch)"
-          # post-exploit behaviors driven through the worker process
+          # post-exploit behaviors driven through the HOST worker process (Sysmon-captured)
           curl -s -o /dev/null -w "behaviors.aspx drift request -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/behaviors.aspx"
           sleep 3
           D1=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
@@ -156,15 +180,15 @@ jobs:
           echo "D1=$D1" >> "$GITHUB_ENV"
           echo "drift window: $D0 .. $D1"
 
-      - name: Export Sysmon operational log and split into windows
+      - name: Export the host Sysmon log and split into windows (w3wp-scoped)
         shell: bash
         run: |
           set -o pipefail
-          docker exec "$LAB_CONTAINER" wevtutil qe Microsoft-Windows-Sysmon/Operational /f:json /c:5000 /rd:true > sysmon-dump.json
+          wevtutil qe Microsoft-Windows-Sysmon/Operational /f:json /c:100000 /rd:true > sysmon-dump.json
           wc -c sysmon-dump.json
           mkdir -p telemetry-run
           "$PY" scenarios/iis2shell/harness/export-sysmon.py \
-            --outdir telemetry-run --raw-json sysmon-dump.json \
+            --outdir telemetry-run --raw-json sysmon-dump.json --scope-image w3wp.exe \
             --benign-start "$B0" --benign-end "$B1" \
             --drift-start "$D0" --drift-end "$D1" 2>&1 | tee export.log
 
@@ -177,18 +201,20 @@ jobs:
             scenarios/iis2shell/telemetry/iis-benign.win.jsonl \
             scenarios/iis2shell/telemetry/iis-drift.win.jsonl 2>&1 | tee capture-gate.log
 
-      - name: Failure diagnostics (public annotations + artifact logs)
+      - name: Failure diagnostics (annotations + PR comment)
         if: failure()
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set +e
-          for f in iis-image.log sysmon-dl.log install.log poc.log export.log capture-gate.log; do
+          for f in iis-image.log sysmon-dl.log sysmon-install.log sysmon-service.log iis-feature.log wwwroot.log poc.log export.log capture-gate.log; do
             if [ -f "$f" ]; then
               echo "::error title=iis-lab:$f::$(tail -6 "$f" | tr '\n' '~' | head -c 500)"
             fi
           done
+          sc query Sysmon64 2>&1 | head -6 || true
+          powershell -Command "Get-Website | Out-String" 2>&1 | head -8 || true
           docker ps -a 2>&1 | head -6 || true
           docker logs --tail 25 "$LAB_CONTAINER" 2>&1 | head -30 || true
           echo "::error title=iis-lab:docker::$(docker logs --tail 25 "$LAB_CONTAINER" 2>&1 | tr '\n' '~' | head -c 600)"
@@ -197,9 +223,11 @@ jobs:
           {
             echo "## iis-lab failure diagnostics - run ${{ github.run_id }}"
             echo '```'
-            for f in iis-image.log sysmon-dl.log install.log poc.log export.log capture-gate.log; do
+            for f in iis-image.log sysmon-dl.log sysmon-install.log sysmon-service.log iis-feature.log wwwroot.log poc.log export.log capture-gate.log; do
               if [ -f "$f" ]; then echo "### $f (tail 20)"; tail -20 "$f"; echo; fi
             done
+            echo "### sc query Sysmon64"; sc query Sysmon64 2>&1 | head -6 || true
+            echo "### Get-Website"; powershell -Command "Get-Website | Out-String" 2>&1 | head -8 || true
             docker ps -a 2>&1 | head -8 || true
             docker logs --tail 30 "$LAB_CONTAINER" 2>&1 || true
             echo '```'
@@ -220,7 +248,10 @@ jobs:
           path: |
             iis-image.log
             sysmon-dl.log
-            install.log
+            sysmon-install.log
+            sysmon-service.log
+            iis-feature.log
+            wwwroot.log
             poc.log
             export.log
             capture-gate.log
@@ -423,7 +454,6 @@ jobs:
         if: always()
         run: |
           set -o pipefail
-          if [ ! -f /tmp/live-check ]; then :; fi
           if [ -f telemetry-live/telemetry-run/benign.win.jsonl ]; then
             docker exec "$WAZUH_CONTAINER" python3 /tmp/logtest-win-replay.py /tmp/live/benign.win.jsonl \
               2>&1 | tee live-benign-gate.log

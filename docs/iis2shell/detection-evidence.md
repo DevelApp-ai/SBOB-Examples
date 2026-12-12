@@ -18,7 +18,7 @@ Sources: [slcyber.io writeup](https://www.slcyber.io/research/nemesiis-writeup),
 |---|---|---|---|
 | 100605 | base | `<if_sid>61600</if_sid>` (sed root-anchored to `<decoded_as>json</decoded_as>` at install) | any decoded windows event |
 | 100615 / **100616** | base / 9 | EID 1 exec base / **image drift** | `cmd.exe` (undeclared image) |
-| **100606** | 9 | EID 1 args drift (declared image only) | undeclared `-childproc` args |
+| **100606** | 9 | EID 1 args drift (declared image only) | undeclared args on declared image (`w3wp.exe -drift-args-probe`) |
 | 100617 | sustained | exec frequency=8/120s | 8 drift execs in 120s |
 | 100625 / **100626** | base / 9 | EID 11 opens base / **drift** | `C:\Windows\Temp\pwned.txt`; `wwwroot\shell.aspx` expected-silent (TDS 8.2) |
 | 100627 | sustained | opens frequency=8/120s | 8 drift opens in 120s |
@@ -37,9 +37,23 @@ Lists: `etc/lists/sbob/iis-w3wp/egress_addrs` (`10.96.100.50/32:internal-app-bac
 4. **Live gates** — same assertions on `telemetry-run/` captured from the real Sysmon lab.
 5. **Safety** — `check_capture_win.py`: win-shape + zero non-loopback/non-declared egress.
 
+## Lab architecture (recorded deviation)
+
+Sysmon cannot run inside a process-isolated Windows container (service install fails
+with `StartServiceCtrlDispatcher failed`; the SysmonDrv driver cannot start there),
+and GitHub-hosted `windows-2025` runners have no nested virtualization, so
+`--isolation=hyperv` is unavailable. The lane therefore runs the lab on the
+disposable runner host itself: Sysmon 4.90 as a host service, IIS + ASP.NET 4.8
+installed via `Install-WindowsFeature`, lab pages in `C:\inetpub\wwwroot`, and
+`export-sysmon.py --scope-image w3wp.exe` scopes the host-wide capture to the
+`w3wp.exe` process subtree. The pre-patch `dotnet/framework/aspnet` container
+(port 8080) remains as the PoC marker leg only. The first attempt (Sysmon inside the
+container, workflow run 48921581437) failed exactly on the service-dispatcher error
+and is recorded here as the reason for the host-capture design.
+
 ## STAMP
 
-- Lane: `iis-detection` (windows-2025 lab + ubuntu replay), workflow run: **PENDING — fill after first green run**
+- Lane: `iis-detection` (windows-2025 host lab + ubuntu replay), workflow run: **PENDING — fill after first green run**
 - SBoB pin: `aed72027d34c8007115599c4aeb3f7778285f7cd` (includes PR #55 windows drive-letter path compiler fix, issue #54)
-- Lab image: pre-2026-12-08 `dotnet/framework/aspnet` tag resolved at runtime by `resolve_image.py`
+- Lab: Sysmon 4.90 host service on the disposable windows-2025 runner; IIS + ASP.NET 4.8 on the host (port 80); pre-patch `dotnet/framework/aspnet` tag resolved at runtime by `resolve_image.py` for the PoC container (port 8080)
 - Captured: **PENDING**

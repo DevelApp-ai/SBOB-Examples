@@ -31,7 +31,16 @@ peer in the corpora is `127.0.0.1` or the declared internal backend `10.96.100.5
 
 ## Live capture
 
-The `iis-lab` job on `windows-2025` produces `telemetry-run/{benign,drift}.win.jsonl`
-from a real Sysmon 4.90 capture (`harness/export-sysmon.py`) on a pre-patch
-`mcr.microsoft.com/dotnet/framework/aspnet:4.8-<pre-20261208>-windowsservercore-ltsc2025`
-container; the `replay` job gates on both the committed corpora and the live capture.
+The `iis-lab` job on `windows-2025` runs the lab on the disposable runner VM itself:
+Sysmon 4.90 installs as a **host service** (it cannot run inside a process-isolated
+Windows container — no SCM, `StartServiceCtrlDispatcher failed` — and GitHub-hosted
+runners have no nested virtualization for Hyper-V isolation), IIS + ASP.NET 4.8 are
+installed on the host via `Install-WindowsFeature`, and the lab pages serve from
+`C:\inetpub\wwwroot` on port 80. `harness/export-sysmon.py --scope-image w3wp.exe`
+scopes the host-wide Sysmon capture to the `w3wp.exe` process subtree (w3wp itself
+plus children via `parentImage` / `processGuid`), producing
+`telemetry-run/{benign,drift}.win.jsonl`. A pre-patch
+`mcr.microsoft.com/dotnet/framework/aspnet:4.8-<pre-20261208>-windowsservercore-*`
+container on port 8080 is kept as the NemesIIS PoC **marker leg only** (marker-file
+check via `docker exec`, no Sysmon inside). The `replay` job gates on both the
+committed corpora and the live capture.

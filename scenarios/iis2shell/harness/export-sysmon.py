@@ -4,13 +4,21 @@ capture into benign / drift windows by wall-clock time.
 
 Usage:
   export-sysmon.py --outdir telemetry-run --benign-start "<t0>" --benign-end "<t1>" \
-      --drift-start "<t2>" --drift-end "<t3>" [--raw-json sysmon-dump.json]
+      --drift-start "<t2>" --drift-end "<t3>" [--raw-json sysmon-dump.json] \
+      [--scope-image w3wp.exe]
 
-Reads `wevtutil qe Microsoft-Windows-Sysmon/Operational /f:json /c:5000` (or the
+Reads `wevtutil qe Microsoft-Windows-Sysmon/Operational /f:json /c:100000` (or the
 --raw-json file) and emits:
   <outdir>/benign.win.jsonl   events with EID in {1,3,10,11,22} in [benign-start, benign-end]
   <outdir>/drift.win.jsonl    same filter in [drift-start, drift-end]
   <outdir>/all.win.jsonl      everything captured (provenance)
+
+--scope-image (scenario E): the lane runs Sysmon on the disposable runner HOST, so
+the raw capture is host-wide. With --scope-image w3wp.exe only the w3wp.exe process
+subtree is kept: events whose image OR parentImage basename is the scope, plus
+events from any child process (matched by processGuid/processId collected from EID 1
+events whose parentImage is the scope) — so a cmd.exe child's EID 11/3 events are
+kept even though those event types carry no parentImage field.
 
 Wazuh windows decoder shape (wazuh ruleset decoders for windows):
   {"win": {"system": {"providerName": ..., "eventID": "...", "timeCreated": ...,
@@ -19,6 +27,7 @@ Wazuh windows decoder shape (wazuh ruleset decoders for windows):
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -83,6 +92,10 @@ def to_wazuh_event(rec: dict) -> dict | None:
     return {"win": {"system": system, "eventdata": eventdata}}
 
 
+def basename(p: str) -> str:
+    return (p or "").replace("/", "\\").split("\\")[-1].lower()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--outdir", required=True)
@@ -91,13 +104,14 @@ def main() -> int:
     ap.add_argument("--drift-start", required=True)
     ap.add_argument("--drift-end", required=True)
     ap.add_argument("--raw-json", default="")
+    ap.add_argument("--scope-image", default="", help="keep only this process's subtree (e.g. w3wp.exe)")
     args = ap.parse_args()
 
     if args.raw_json:
         raw = open(args.raw_json, encoding="utf-8").read()
     else:
         out = subprocess.run(
-            ["wevtutil", "qe", "Microsoft-Windows-Sysmon/Operational", "/f:json", "/c:5000", "/rd:true"],
+            ["wevtutil", "qe", "Microsoft-Windows-Sysmon/Operational", "/f:json", "/c:100000", "/rd:true"],
             capture_output=True, text=True)
         if out.returncode != 0:
             print(f"FAIL: wevtutil export rc={out.returncode}: {out.stderr[:400]}", file=sys.stderr)
@@ -111,12 +125,42 @@ def main() -> int:
     if isinstance(events, dict):
         events = [events]
 
-    b0, b1 = parse_ts(args.benign_start), parse_ts(args.benign_end)
-    d0, d1 = parse_ts(args.drift_start), parse_ts(args.drift_end)
-    benign, drift, allw = [], [], []
+    scope = args.scope_image.strip().lower()
+    child_guids: set[str] = set()
+    child_pids: set[str] = set()
+    wazuh_events = []
     for rec in events:
         ev = to_wazuh_event(rec)
         if ev is None:
+            continue
+        wazuh_events.append(ev)
+        if scope and ev["win"]["system"]["eventID"] == "1":
+            ed = ev["win"]["eventdata"]
+            if basename(ed.get("parentImage")) == scope:
+                if ed.get("processGuid"):
+                    child_guids.add(ed["processGuid"].lower())
+                if ed.get("processId"):
+                    child_pids.add(ed["processId"])
+
+    def scoped(ev: dict) -> bool:
+        if not scope:
+            return True
+        ed = ev["win"]["eventdata"]
+        if basename(ed.get("image")) == scope:
+            return True
+        if basename(ed.get("parentImage")) == scope:
+            return True
+        if ed.get("processGuid", "").lower() in child_guids:
+            return True
+        if ed.get("processId", "") in child_pids:
+            return True
+        return False
+
+    b0, b1 = parse_ts(args.benign_start), parse_ts(args.benign_end)
+    d0, d1 = parse_ts(args.drift_start), parse_ts(args.drift_end)
+    benign, drift, allw = [], [], []
+    for ev in wazuh_events:
+        if not scoped(ev):
             continue
         line = json.dumps(ev, ensure_ascii=False)
         allw.append(line)
@@ -126,12 +170,12 @@ def main() -> int:
         elif d0 <= ts <= d1:
             drift.append(line)
 
-    import os
     os.makedirs(args.outdir, exist_ok=True)
     for name, rows in (("benign.win.jsonl", benign), ("drift.win.jsonl", drift), ("all.win.jsonl", allw)):
         with open(os.path.join(args.outdir, name), "w", encoding="utf-8") as fh:
             fh.write("\n".join(rows) + ("\n" if rows else ""))
-    print(f"exported: benign={len(benign)} drift={len(drift)} all={len(allw)}")
+    print(f"exported: benign={len(benign)} drift={len(drift)} all={len(allw)} "
+          f"(scope={scope or 'none'}, {len(child_pids)} child pids of {scope or '-'})")
     if not benign:
         print("FAIL: benign window empty (check timestamps)", file=sys.stderr)
         return 1
