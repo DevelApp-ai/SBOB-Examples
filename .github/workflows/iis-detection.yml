@@ -165,7 +165,7 @@ jobs:
         run: |
           echo "START wait-iis" >> steps-ran.log
           for i in $(seq 1 60); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$LAB_PORT/lab.aspx" || true)
+            code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$LAB_PORT/lab.aspx" || true)
             if [ "$code" = "200" ]; then echo "host IIS ready (lab.aspx HTTP $code)"; echo "OK wait-iis" >> steps-ran.log; exit 0; fi
             sleep 2
           done
@@ -181,33 +181,41 @@ jobs:
         shell: bash
         run: |
           echo "START benign" >> steps-ran.log
+          set +e   # a single curl rc must not kill the step under the default -e; we log rc instead
           B0=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
           for i in 1 2 3; do
-            curl -s -o /dev/null -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx"
+            curl -s --max-time 15 -o /dev/null -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx" >> benign.log 2>&1
+            echo "request $i rc=$?" >> benign.log
           done
           sleep 2
           B1=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
           echo "B0=$B0" >> "$GITHUB_ENV"
           echo "B1=$B1" >> "$GITHUB_ENV"
-          echo "benign window: $B0 .. $B1"
+          echo "benign window: $B0 .. $B1" | tee -a benign.log
+          grep -q "HTTP 200" benign.log || { echo "FAIL: no 200 in benign window"; cat benign.log; exit 1; }
           echo "OK benign" >> steps-ran.log
 
       - name: Drift window (D0..D1) — NemesIIS PoC shape + behaviors.aspx in host w3wp
         shell: bash
         run: |
           echo "START drift" >> steps-ran.log
+          set +e
           D0=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
           # PoC leg is WARN-not-fail on the marker side effect (patched/404 is honest)
           "$PY" scenarios/iis2shell/exploit/nemesiis_poc.py \
-            --target "http://127.0.0.1:$POC_PORT" 2>&1 | tee poc.log || true
-          docker exec "$LAB_CONTAINER" cmd /c "if exist C:\inetpub\wwwroot\nemesiis-proof.aspx (echo MARKER-PRESENT: code executed in w3wp) else (echo MARKER-ABSENT: patched or shape mismatch)"
+            --target "http://127.0.0.1:$POC_PORT" >> poc.log 2>&1
+          echo "poc rc=$?" >> poc.log
+          docker exec "$LAB_CONTAINER" cmd /c "if exist C:\inetpub\wwwroot\nemesiis-proof.aspx (echo MARKER-PRESENT: code executed in w3wp) else (echo MARKER-ABSENT: patched or shape mismatch)" >> poc.log 2>&1
           # post-exploit behaviors driven through the HOST worker process (Sysmon-captured)
-          curl -s -o /dev/null -w "behaviors.aspx drift request -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/behaviors.aspx"
+          curl -s --max-time 30 "http://127.0.0.1:$LAB_PORT/behaviors.aspx" >> drift-response.log 2>&1
+          echo "behaviors.aspx rc=$?" >> drift-response.log
+          curl -s --max-time 15 -o /dev/null -w "behaviors.aspx drift request -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/behaviors.aspx" >> benign.log 2>&1
           sleep 3
           D1=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
           echo "D0=$D0" >> "$GITHUB_ENV"
           echo "D1=$D1" >> "$GITHUB_ENV"
-          echo "drift window: $D0 .. $D1"
+          echo "drift window: $D0 .. $D1" | tee -a drift-response.log
+          cat drift-response.log
           echo "OK drift" >> steps-ran.log
 
       - name: Export the host Sysmon log and split into windows (w3wp-scoped)
@@ -241,7 +249,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set +e
-          for f in steps-ran.log iis-image.log sysmon-dl.log sysmon-install.log sysmon-service.log iis-feature.log wwwroot.log docker-pull.log docker-run.log poc.log export.log capture-gate.log; do
+          for f in steps-ran.log iis-image.log sysmon-dl.log sysmon-install.log sysmon-service.log iis-feature.log wwwroot.log docker-pull.log docker-run.log benign.log drift-response.log poc.log export.log capture-gate.log; do
             if [ -f "$f" ]; then
               echo "::error title=iis-lab:$f::$(tail -6 "$f" | tr '\n' '~' | head -c 500)"
             fi
@@ -257,7 +265,7 @@ jobs:
             echo "## iis-lab failure diagnostics - run ${{ github.run_id }}"
             echo '```'
             echo "### steps-ran.log"; cat steps-ran.log 2>/dev/null || true; echo
-            for f in iis-image.log sysmon-dl.log sysmon-install.log sysmon-service.log iis-feature.log wwwroot.log docker-pull.log docker-run.log poc.log export.log capture-gate.log; do
+            for f in iis-image.log sysmon-dl.log sysmon-install.log sysmon-service.log iis-feature.log wwwroot.log docker-pull.log docker-run.log benign.log drift-response.log poc.log export.log capture-gate.log; do
               if [ -f "$f" ]; then echo "### $f (tail 20)"; tail -20 "$f"; echo; fi
             done
             echo "### sc query Sysmon64"; sc query Sysmon64 2>&1 | head -6 || true
@@ -289,6 +297,8 @@ jobs:
             wwwroot.log
             docker-pull.log
             docker-run.log
+            benign.log
+            drift-response.log
             poc.log
             export.log
             capture-gate.log
