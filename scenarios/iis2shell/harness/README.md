@@ -1,0 +1,48 @@
+# iis2shell live harness (scenario E, M13 increment — issue #35)
+
+Runs FOR REAL inside a disposable Windows IIS container on a `windows-2025`
+runner (lane `.github/workflows/iis-live.yml`, job `live-harness`). The
+container image is digest-pinned to a **pre-2026-12-08** build of
+`mcr.microsoft.com/windows/servercore/iis:windowsservercore-ltsc2025`
+(unpatched .NET Framework — the exploit leg needs it; the digest is the one
+recorded in the `sbobs/workload/iis-w3wp.yaml` contract).
+
+## Scripts (all executed via `docker exec` into the lab container)
+
+- `setup-iis.ps1` — enable classic ASP.NET (IIS-ASPNET45) + .NET Framework
+  extensibility, drop the curated Sysmon config, install+start Sysmon
+  (pinned Sysinternals build), create the default-site probe page, start the
+  loopback-only sink listener (127.0.0.1:8443).
+- `probe-nemesiis.ps1` — defanged NemesIIS (CVE-2026-142748) probe: the
+  pre-auth `#ExternalSource` code-injection into the classic ASP.NET dynamic
+  compilation pipeline, replayed ONLY against `http://127.0.0.1/`. The
+  injected payload is a watermarked marker stub per behavior leg; it never
+  opens a non-loopback socket (asserted in-script).
+- `run-behaviors.ps1` — the four post-exploit behavior shapes as w3wp.exe
+  children, each delivered through the exploit probe: (b1) shell spawn
+  `cmd.exe /c`, (b2) webshell drop into `C:\inetpub\wwwroot` (watermarked,
+  loopback-only), (b3) C2 connect to the loopback sink, (b4) file staging via
+  `certutil -urlcache` from loopback. Plus the benign leg: normal request
+  serving + app-pool recycle.
+- `capture-sysmon.ps1` — exports the Sysmon eventchannel window since a
+  marker record and emits one `{"win": {...}}` JSON object per line (the
+  proven replay shape of `telemetry/*.win.jsonl`, replayed by
+  SBoB `scripts/logtest-win-replay.py` with `log_format=json`).
+
+## Safety boundary (TDS §4 hard rules — enforced, not just stated)
+
+1. The exploit probe targets `http://127.0.0.1/` only; the script refuses any
+   non-loopback target.
+2. The C2 leg connects to the in-container loopback sink only; an in-script
+   assertion fails the run if any non-loopback socket is observed.
+3. All payloads carry a `SBOB-DEMO` watermark and write only inside the
+   disposable container.
+4. Synthetic fixtures only; no real credentials exist anywhere in the repo.
+
+## Outputs
+
+`C:\sbob-lab\telemetry\iis-live-benign.win.jsonl` and
+`iis-live-drift.win.jsonl` — copied out of the container by the lane and
+uploaded as the `iis-live-telemetry` artifact; the `replay` job (ubuntu)
+transpiles the windows bundle at the pinned SBoB SHA and replays both windows
+through wazuh-manager 4.14.6 with the same gates as `iis-detection.yml`.

@@ -1,0 +1,14 @@
+<!-- Sysmon curated config for the iis2shell lab container (scenario E, issue #35).
+     Matches the EID set declared in the generated agent-conf fragment
+     (EIDs 1/3/10/11/22): every event of those types is captured; the wazuh
+     rules do the filtering. SBOB-DEMO lab use only. -->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>*</HashAlgorithms>
+  <EventFiltering>
+    <ProcessCreate onmatch="include"/>
+    <NetworkConnect onmatch="include"/>
+    <ProcessTampering onmatch="include"/>
+    <FileCreate onmatch="include"/>
+    <DnsQuery onmatch="include"/>
+  </EventFiltering>
+</Sysmon>
