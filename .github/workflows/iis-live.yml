@@ -64,18 +64,18 @@ jobs:
 
       - name: Pull the pre-patch (2026-11-10) IIS lab image, record + enforce digest
         run: |
-          docker pull "$IIS_IMAGE"
-          $dig = (docker image inspect "$IIS_IMAGE" --format '{{index .RepoDigests 0}}') -replace '.*@', ''
+          docker pull "$env:IIS_IMAGE"
+          $dig = (docker image inspect "$env:IIS_IMAGE" --format '{{index .RepoDigests 0}}') -replace '.*@', ''
           Write-Host "resolved repo digest: $dig"
-          Write-Host "::notice title=iis-lab-image::resolved $IIS_IMAGE = $dig"
+          Write-Host "::notice title=iis-lab-image::resolved $env:IIS_IMAGE = $dig"
           if ($env:IIS_IMAGE_DIGEST -and ($env:IIS_IMAGE_DIGEST -ne $dig)) {
             Write-Host "FAIL: image digest drift: expected $env:IIS_IMAGE_DIGEST, got $dig"; exit 1
           }
-          docker image inspect "$IIS_IMAGE" --format '{{.Id}} created={{.Created}} osversion={{.OsVersion}}'
+          docker image inspect "$env:IIS_IMAGE" --format '{{.Id}} created={{.Created}} osversion={{.OsVersion}}'
 
       - name: Start the disposable IIS lab container
         run: |
-          docker run -d --name "$IIS_CONTAINER" -p 8080:80 "$IIS_IMAGE"
+          docker run -d --name "$env:IIS_CONTAINER" -p 8080:80 "$env:IIS_IMAGE"
           for ($i = 0; $i -lt 60; $i++) {
             try {
               $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/' -UseBasicParsing -TimeoutSec 5
@@ -84,13 +84,13 @@ jobs:
             Start-Sleep -Seconds 5
           }
           Write-Host "FAIL: IIS did not come up"
-          docker logs --tail 40 "$IIS_CONTAINER" || true
+          docker logs --tail 40 "$env:IIS_CONTAINER" || true
           exit 1
 
       - name: Stage the harness + set up IIS/ASP.NET/Sysmon/loopback sink
         run: |
-          docker cp scenarios/iis2shell/harness/. "${IIS_CONTAINER}:C:\sbob-lab\harness\"
-          docker exec "$IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\setup-iis.ps1 2>&1 | tee setup-iis.log
+          docker cp scenarios/iis2shell/harness/. "${env:IIS_CONTAINER}:C:\sbob-lab\harness\"
+          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\setup-iis.ps1 2>&1 | tee setup-iis.log
           if ($LASTEXITCODE -ne 0 -or (Select-String -Path setup-iis.log -Pattern 'setup complete' -Quiet)) { }
           if (-not (Select-String -Path setup-iis.log -Pattern 'setup complete' -Quiet)) {
             Write-Host "FAIL: setup-iis.ps1 did not complete"; exit 1
@@ -98,33 +98,33 @@ jobs:
 
       - name: Benign leg + capture the benign Sysmon window
         run: |
-          docker exec "$IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\run-behaviors.ps1 -Mode benign 2>&1 | tee benign-leg.log
-          docker exec "$IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\capture-sysmon.ps1 -SinceRecordId 0 -Out C:\sbob-lab\telemetry\iis-live-benign.win.jsonl 2>&1 | tee capture-benign.log
-          $n = (docker exec "$IIS_CONTAINER" powershell -c "(Get-Content C:\sbob-lab\telemetry\iis-live-benign.win.jsonl | Measure-Object -Line).Lines")
+          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\run-behaviors.ps1 -Mode benign 2>&1 | tee benign-leg.log
+          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\capture-sysmon.ps1 -SinceRecordId 0 -Out C:\sbob-lab\telemetry\iis-live-benign.win.jsonl 2>&1 | tee capture-benign.log
+          $n = (docker exec "$env:IIS_CONTAINER" powershell -c "(Get-Content C:\sbob-lab\telemetry\iis-live-benign.win.jsonl | Measure-Object -Line).Lines")
           Write-Host "::notice title=iis-live-benign::captured $n benign Sysmon events"
           if ([int]$n -lt 3) { Write-Host "FAIL: benign window suspiciously small ($n lines)"; exit 1 }
 
       - name: Drift legs (defanged exploit probe b1..b4) + capture the drift window
         run: |
           # mark the current high-water record, then run the drift legs
-          $hwm = docker exec "$IIS_CONTAINER" powershell -c "(Get-WinEvent -LogName Microsoft-Windows-Sysmon/Operational -MaxEvents 1).RecordId"
+          $hwm = docker exec "$env:IIS_CONTAINER" powershell -c "(Get-WinEvent -LogName Microsoft-Windows-Sysmon/Operational -MaxEvents 1).RecordId"
           Write-Host "drift window starts after record $hwm"
-          docker exec "$IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\run-behaviors.ps1 -Mode drift 2>&1 | tee drift-legs.log
+          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\run-behaviors.ps1 -Mode drift 2>&1 | tee drift-legs.log
           if (-not (Select-String -Path drift-legs.log -Pattern 'drift legs complete' -Quiet)) {
             Write-Host "FAIL: drift legs did not complete (or a non-loopback socket was seen)"; exit 1
           }
-          docker exec "$IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\capture-sysmon.ps1 -SinceRecordId $hwm -Out C:\sbob-lab\telemetry\iis-live-drift.win.jsonl 2>&1 | tee capture-drift.log
-          $n = (docker exec "$IIS_CONTAINER" powershell -c "(Get-Content C:\sbob-lab\telemetry\iis-live-drift.win.jsonl | Measure-Object -Line).Lines")
+          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\capture-sysmon.ps1 -SinceRecordId $hwm -Out C:\sbob-lab\telemetry\iis-live-drift.win.jsonl 2>&1 | tee capture-drift.log
+          $n = (docker exec "$env:IIS_CONTAINER" powershell -c "(Get-Content C:\sbob-lab\telemetry\iis-live-drift.win.jsonl | Measure-Object -Line).Lines")
           Write-Host "::notice title=iis-live-drift::captured $n drift Sysmon events (4 exploit legs)"
           if ([int]$n -lt 4) { Write-Host "FAIL: drift window suspiciously small ($n lines)"; exit 1 }
 
       - name: Copy telemetry out + upload artifact
         run: |
           New-Item -ItemType Directory -Force -Path live-telemetry | Out-Null
-          docker cp "${IIS_CONTAINER}:C:\sbob-lab\telemetry\iis-live-benign.win.jsonl" live-telemetry\iis-live-benign.win.jsonl
-          docker cp "${IIS_CONTAINER}:C:\sbob-lab\telemetry\iis-live-drift.win.jsonl" live-telemetry\iis-live-drift.win.jsonl
+          docker cp "${env:IIS_CONTAINER}:C:\sbob-lab\telemetry\iis-live-benign.win.jsonl" live-telemetry\iis-live-benign.win.jsonl
+          docker cp "${env:IIS_CONTAINER}:C:\sbob-lab\telemetry\iis-live-drift.win.jsonl" live-telemetry\iis-live-drift.win.jsonl
           Get-Content live-telemetry\iis-live-drift.win.jsonl | Select-Object -First 3
-          docker rm -f "$IIS_CONTAINER" | Out-Null
+          docker rm -f "$env:IIS_CONTAINER" | Out-Null
 
       - name: Upload live telemetry
         uses: actions/upload-artifact@v4
