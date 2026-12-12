@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sysmon schemaversion 4.90 (Sysmon 1.3.6+): EID 1 ProcessCreate, 3 NetworkConnect,
+     10 ProcessAccess, 11 FileCreate, 22 DnsQuery. Windows lab only (loopback sink). -->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>*</HashAlgorithms>
+  <EventFiltering>
+    <ProcessCreate onmatch="include"/>
+    <NetworkConnect onmatch="include"/>
+    <ProcessTampering onmatch="include"/>
+    <FileCreate onmatch="include"/>
+    <DnsQuery onmatch="include"/>
+  </EventFiltering>
+</Sysmon>

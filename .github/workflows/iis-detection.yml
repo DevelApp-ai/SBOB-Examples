@@ -1,0 +1,629 @@
+name: iis-detection
+
+# Scenario E (NemesIIS / CVE-2026-142748, pre-auth RCE in IIS + classic ASP.NET on
+# .NET Framework) M13 lane: live post-exploit behavior vs SBoB detection on the
+# WINDOWS target (issue #35). Same lab pattern as java-detection.yml, on the
+# SHA-pinned SBoB toolchain (PR #55 windows drive-letter path compiler, issue #54 —
+# without it the merged iis-w3wp.yaml does not transpile at all):
+#
+#   1. the iis-w3wp workload SBoB (sbobs/workload/iis-w3wp.yaml, slot 6, band
+#      1006xx) transpiles from the SHA-pinned toolchain to a WINDOWS bundle
+#   2. the lab runs FOR REAL on the disposable windows-2025 runner VM: Sysmon 4.90
+#      as a HOST service (it cannot run inside a process-isolated Windows container:
+#      no SCM, "StartServiceCtrlDispatcher failed"; and GitHub-hosted runners have
+#      no nested virtualization for --isolation=hyperv), IIS + ASP.NET 4.8 installed
+#      on the host via Install-WindowsFeature, lab pages in C:\inetpub\wwwroot,
+#      the NemesIIS PoC request shape against a pre-patch (pre-2026-12-08)
+#      dotnet/framework/aspnet container on port 8080 (marker leg only), and the
+#      behaviors.aspx post-exploit driver in the HOST w3wp.exe on port 80 — all
+#      loopback-only (TDS §4)
+#   3. the host-wide Sysmon capture is scoped to the w3wp.exe process subtree
+#      (export-sysmon.py --scope-image w3wp.exe: w3wp itself + children via
+#      parentImage/processGuid), exported to the wazuh win JSON shape, and is
+#      faithful and safe (check_capture_win.py parity gate)
+#   4. the committed harness corpus replays through the manager: benign silent,
+#      drift fires the mapped rules, sustained children fire via one session (8x)
+#   5. the LIVE-captured windows replay gates the same assertions
+#
+# Expected-silent legs (recorded, not papered over): the wwwroot webshell write
+# (Sysmon EID 11 is flag-blind on the windows path rule, TDS 8.2) and EID 22 DNS
+# (no dnsNames declared, no DNS rule in the bundle). The lane fails loudly with
+# diagnostics; never stays red (TDS §7).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "scenarios/iis2shell/**"
+      - "sbobs/workload/iis-w3wp.yaml"
+      - "sbobs/registry.yaml"
+      - ".github/workflows/iis-detection.yml"
+      - "docs/iis2shell/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  # SHA-pinned toolchain (TDS §7/§8; PR #55 = windows drive-letter path compiler fix, issue #54)
+  SBOB_REPO: DevelApp-ai/Software-Bill-of-Behavior
+  SBOB_PIN: aed72027d34c8007115599c4aeb3f7778285f7cd
+  # scenario E workload contract (this repo) + slot registry (slot 6)
+  SBOB_FILE: sbobs/workload/iis-w3wp.yaml
+  SBOB_REGISTRY: sbobs/registry.yaml
+  WAZUH_IMAGE: wazuh/wazuh-manager:4.14.6
+  WAZUH_CONTAINER: sbob-wazuh-manager-iis
+  WAZUH_API: https://localhost:55000
+  LAB_CONTAINER: sbob-iis-lab
+  LAB_PORT: "80"      # host IIS default web site (Sysmon-captured w3wp)
+  POC_PORT: "8080"    # pre-patch PoC container (marker leg only)
+  RULE_FILE: 100600_iis-w3wp_windows.xml
+
+jobs:
+  iis-lab:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      # Git Bash (MSYS2) would otherwise mangle wevtutil's /f:json /c:100000 /rd:true
+      # and cmd's /c into Windows paths
+      MSYS_NO_PATHCONV: "1"
+    steps:
+      - name: Checkout SBOB-Examples
+        uses: actions/checkout@v4
+
+      - name: Resolve the pre-patch ASP.NET lab image (MCR, anonymous)
+        shell: bash
+        run: |
+          echo "START resolve-image" >> steps-ran.log
+          set -o pipefail
+          PY=$(command -v python || command -v python3)
+          echo "PY=$PY" >> "$GITHUB_ENV"
+          echo "using interpreter: $PY"
+          tag=$("$PY" scenarios/iis2shell/harness/resolve_image.py --os ltsc2025 2>&1 | tee iis-image.log | tail -1)
+          if ! echo "$tag" | grep -qE '^4\.8(\.[0-9]+)*-[0-9]{8}-windowsservercore-ltsc2025$'; then
+            echo "no pre-patch ltsc2025 tag ($tag), falling back to ltsc2022"
+            tag=$("$PY" scenarios/iis2shell/harness/resolve_image.py --os ltsc2022 2>&1 | tee -a iis-image.log | tail -1)
+          fi
+          echo "$tag" | grep -qE '^4\.8(\.[0-9]+)*-[0-9]{8}-windowsservercore-ltsc[0-9]+$' \
+            || { echo "FAIL: could not resolve a pre-patch image tag, last output: $tag"; exit 1; }
+          echo "IIS_LAB_IMAGE=mcr.microsoft.com/dotnet/framework/aspnet:$tag" >> "$GITHUB_ENV"
+          echo "resolved lab image: $tag"
+          echo "OK resolve-image" >> steps-ran.log
+
+      - name: Download Sysmon 64
+        shell: bash
+        run: |
+          echo "START sysmon-dl" >> steps-ran.log
+          set -o pipefail
+          curl -sSLf -o Sysmon64.exe https://live.sysinternals.com/Sysmon64.exe 2>&1 | tee sysmon-dl.log
+          ls -la Sysmon64.exe
+          test -s Sysmon64.exe || { echo "FAIL: Sysmon64.exe empty/missing"; exit 1; }
+          echo "OK sysmon-dl" >> steps-ran.log
+
+      - name: Install Sysmon as a service on the disposable runner host
+        shell: bash
+        run: |
+          echo "START sysmon-install" >> steps-ran.log
+          set -o pipefail
+          # Host capture is a recorded deviation, not a shortcut: Sysmon cannot run
+          # inside a process-isolated Windows container (no SCM ->
+          # "StartServiceCtrlDispatcher failed", SysmonDrv cannot start there) and
+          # GitHub-hosted windows runners have no nested virtualization, so
+          # --isolation=hyperv is unavailable. The runner VM is disposable and has a
+          # full SCM, so Sysmon runs on the host; export-sysmon.py --scope-image
+          # w3wp.exe scopes the host-wide capture to the w3wp.exe process subtree.
+          ./Sysmon64.exe -accepteula -i scenarios/iis2shell/harness/sysmon-config.xml 2>&1 | tee sysmon-install.log
+          ./Sysmon64.exe 2>&1 | head -4 || true
+          sc query Sysmon64 2>&1 | tee sysmon-service.log
+          grep -qi "RUNNING" sysmon-service.log || { echo "FAIL: Sysmon64 service not RUNNING"; exit 1; }
+          echo "OK sysmon-install" >> steps-ran.log
+
+      - name: Install IIS + classic ASP.NET on the disposable runner host
+        shell: pwsh
+        run: |
+          Add-Content steps-ran.log 'START install-iis'
+          # NOTE: never keep $ErrorActionPreference='Stop' across a native command whose
+          # stderr is redirected with 2>&1 (each stderr line becomes an ErrorRecord and
+          # throws) — that is what killed the previous run at aspnet_regiis.
+          $ErrorActionPreference = 'Continue'
+          Install-WindowsFeature -Name Web-Server, Web-Asp-Net45, Web-Net-Ext45 2>&1 | Out-String | Tee-Object -FilePath iis-feature.log
+          Get-WindowsFeature Web-Server, Web-Asp-Net45, Web-Net-Ext45 | Select-Object Name, InstallState | Format-Table | Out-String | Tee-Object -FilePath iis-feature.log -Append
+          if ((Get-WindowsFeature -Name Web-Server).InstallState -ne 'Installed') { 'FAIL: Web-Server not installed' | Tee-Object -FilePath iis-feature.log -Append; exit 1 }
+          Get-Website | Select-Object Name, State | Format-Table | Out-String | Tee-Object -FilePath iis-feature.log -Append
+          # .NET Framework 4.8.1 is inbox on Server 2025; register ASP.NET with IIS if the tool is present
+          $regiis = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\aspnet_regiis.exe'
+          if (Test-Path $regiis) {
+            try { & $regiis -i 2>&1 | Out-String | Tee-Object -FilePath iis-feature.log -Append } catch { "aspnet_regiis -i threw: $($_.Exception.Message)" | Tee-Object -FilePath iis-feature.log -Append }
+          } else { 'aspnet_regiis.exe not found (framework not inbox?)' | Tee-Object -FilePath iis-feature.log -Append }
+          Add-Content steps-ran.log 'OK install-iis'
+
+      - name: Stage lab pages into the host default web site
+        shell: pwsh
+        run: |
+          Add-Content steps-ran.log 'START stage-pages'
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path C:\inetpub\wwwroot | Out-Null
+          Copy-Item scenarios/iis2shell/harness/lab.aspx C:\inetpub\wwwroot\lab.aspx -Force
+          Copy-Item scenarios/iis2shell/harness/behaviors.aspx C:\inetpub\wwwroot\behaviors.aspx -Force
+          Get-ChildItem C:\inetpub\wwwroot | Select-Object Name, Length, LastWriteTime | Format-Table | Out-String | Tee-Object -FilePath wwwroot.log
+          Add-Content steps-ran.log 'OK stage-pages'
+
+      - name: Mark benign window start (before any HTTP request, so the first w3wp start is in-window)
+        shell: bash
+        run: |
+          B0=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
+          echo "B0=$B0" >> "$GITHUB_ENV"
+          echo "benign window starts at $B0"
+          echo "OK mark-b0" >> steps-ran.log
+
+      - name: Start the pre-patch PoC container (marker leg only, best-effort)
+        shell: bash
+        run: |
+          echo "START poc-container" >> steps-ran.log
+          # best-effort: the detection gates run on the HOST IIS; the container is only
+          # the PoC marker leg (WARN-not-fail). Docker Desktop's daemon can lag on the
+          # runner — wait for it, retry the pull, but never kill the job over it.
+          set +e
+          # best-effort daemon start (Docker Desktop service can be down on a fresh runner)
+          sc query com.docker.service >> docker-pull.log 2>&1 && net start com.docker.service >> docker-pull.log 2>&1
+          for i in $(seq 1 45); do
+            if docker info >/dev/null 2>&1; then echo "docker daemon up (try $i)" >> docker-pull.log; break; fi
+            sleep 2
+          done
+          if ! docker info >/dev/null 2>&1; then
+            echo "WARN: docker daemon not available on this runner; PoC marker leg skipped" | tee docker-pull.log
+            echo "SKIP poc-container" >> steps-ran.log
+            exit 0
+          fi
+          ok=0
+          for t in 1 2 3; do
+            docker pull "$IIS_LAB_IMAGE" >> docker-pull.log 2>&1 && { ok=1; break; }
+            echo "pull attempt $t failed, retrying" >> docker-pull.log; sleep 5
+          done
+          tail -3 docker-pull.log
+          if [ "$ok" = "1" ]; then
+            docker run -d --name "$LAB_CONTAINER" -p "$POC_PORT:80" "$IIS_LAB_IMAGE" >> docker-run.log 2>&1
+          else
+            echo "WARN: image pull failed after 3 attempts; PoC marker leg skipped" >> docker-run.log
+          fi
+          docker ps >> docker-pull.log 2>&1
+          echo "OK poc-container" >> steps-ran.log
+
+      - name: Wait for host IIS to answer
+        shell: bash
+        run: |
+          echo "START wait-iis" >> steps-ran.log
+          for i in $(seq 1 60); do
+            code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$LAB_PORT/lab.aspx" || true)
+            if [ "$code" = "200" ]; then echo "host IIS ready (lab.aspx HTTP $code)"; echo "OK wait-iis" >> steps-ran.log; exit 0; fi
+            sleep 2
+          done
+          echo "FAIL: host IIS did not become ready (last code=$code)"
+          echo "--- lab.aspx response body (first 500 chars) ---"
+          curl -s "http://127.0.0.1:$LAB_PORT/lab.aspx" | head -c 500 || true
+          echo "--- W3SVC1 log tail ---"
+          tail -20 /c/inetpub/logs/LogFiles/W3SVC1/*.log 2>/dev/null || true
+          sc query W3SVC 2>&1 || true
+          exit 1
+
+      - name: Benign window (B0..B1) — declared behavior only
+        shell: bash
+        run: |
+          echo "START benign" >> steps-ran.log
+          set +e   # a single curl rc must not kill the step under the default -e; we log rc instead
+          # B0 was marked before the first HTTP request (mark-b0 step)
+          for i in 1 2; do
+            curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx?i=$i" >> benign.log 2>&1
+            echo "request $i rc=$?" >> benign.log
+          done
+          # app-pool restart INSIDE the benign window: w3wp start (EID 1) + page recompile
+          # (EID 11 under Temporary ASP.NET Files) are declared behavior and must stay silent
+          powershell -NoProfile -Command "Import-Module WebAdministration; Restart-WebAppPool -Name DefaultAppPool" >> benign.log 2>&1
+          echo "app-pool restart rc=$?" >> benign.log
+          sleep 3
+          for i in 3 4; do
+            curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx?i=$i" >> benign.log 2>&1
+            echo "request $i rc=$?" >> benign.log
+          done
+          sleep 2
+          B1=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
+          echo "B0=$B0" >> "$GITHUB_ENV"
+          echo "B1=$B1" >> "$GITHUB_ENV"
+          echo "benign window: $B0 .. $B1" | tee -a benign.log
+          grep -q "HTTP 200" benign.log || { echo "FAIL: no 200 in benign window"; cat benign.log; exit 1; }
+          echo "OK benign" >> steps-ran.log
+
+      - name: Drift window (D0..D1) — NemesIIS PoC shape + behaviors.aspx in host w3wp
+        shell: bash
+        run: |
+          echo "START drift" >> steps-ran.log
+          set +e
+          D0=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
+          # PoC leg is WARN-not-fail on the marker side effect (patched/404 is honest)
+          if docker info >/dev/null 2>&1 && docker ps -q --filter "name=$LAB_CONTAINER" | grep -q .; then
+            "$PY" scenarios/iis2shell/exploit/nemesiis_poc.py \
+              --target "http://127.0.0.1:$POC_PORT" >> poc.log 2>&1
+            echo "poc rc=$?" >> poc.log
+            docker exec "$LAB_CONTAINER" cmd /c "if exist C:\inetpub\wwwroot\nemesiis-proof.aspx (echo MARKER-PRESENT: code executed in w3wp) else (echo MARKER-ABSENT: patched or shape mismatch)" >> poc.log 2>&1
+          else
+            echo "SKIP: no PoC container (docker unavailable or pull failed); marker leg skipped, drift comes from behaviors.aspx" >> poc.log
+          fi
+          # post-exploit behaviors driven through the HOST worker process (Sysmon-captured)
+          curl -s --max-time 30 -w "\nbehaviors.aspx -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/behaviors.aspx" >> drift-response.log 2>&1
+          echo "behaviors.aspx rc=$?" >> drift-response.log
+          sleep 3
+          D1=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
+          echo "D0=$D0" >> "$GITHUB_ENV"
+          echo "D1=$D1" >> "$GITHUB_ENV"
+          echo "drift window: $D0 .. $D1" | tee -a drift-response.log
+          cat drift-response.log
+          echo "OK drift" >> steps-ran.log
+
+      - name: Export the host Sysmon log and split into windows (w3wp-scoped)
+        shell: bash
+        run: |
+          echo "START export" >> steps-ran.log
+          set +e
+          # NOTE: wevtutil qe supports only /f:XML or /f:text — /f:json is rejected (rc 87)
+          wevtutil qe Microsoft-Windows-Sysmon/Operational /f:XML /c:100000 /rd:true > sysmon-dump.xml 2> wevtutil.err
+          echo "wevtutil rc=$?" >> export.log
+          wc -c sysmon-dump.xml >> export.log 2>&1
+          head -c 300 wevtutil.err >> export.log 2>&1
+          mkdir -p telemetry-run
+          "$PY" scenarios/iis2shell/harness/export-sysmon.py \
+            --outdir telemetry-run --raw-file sysmon-dump.xml --scope-image w3wp.exe \
+            --benign-start "$B0" --benign-end "$B1" \
+            --drift-start "$D0" --drift-end "$D1" >> export.log 2>&1
+          echo "export rc=$?" >> export.log
+          cat export.log
+          grep -q "^exported:" export.log || { echo "FAIL: export did not produce windows"; exit 1; }
+          echo "OK export" >> steps-ran.log
+
+      - name: Safety + shape gate on the live capture
+        shell: bash
+        run: |
+          set -o pipefail
+          "$PY" scenarios/iis2shell/harness/check_capture_win.py \
+            telemetry-run/benign.win.jsonl telemetry-run/drift.win.jsonl \
+            scenarios/iis2shell/telemetry/iis-benign.win.jsonl \
+            scenarios/iis2shell/telemetry/iis-drift.win.jsonl 2>&1 | tee capture-gate.log
+          echo "OK capture-gate" >> steps-ran.log
+
+      - name: Failure diagnostics (annotations + PR comment)
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          for f in steps-ran.log iis-image.log sysmon-dl.log sysmon-install.log sysmon-service.log iis-feature.log wwwroot.log docker-pull.log docker-run.log benign.log drift-response.log poc.log wevtutil.err export.log capture-gate.log; do
+            if [ -f "$f" ]; then
+              echo "::error title=iis-lab:$f::$(tail -6 "$f" | tr '\n' '~' | head -c 500)"
+            fi
+          done
+          sc query Sysmon64 2>&1 | head -6 || true
+          powershell -Command "Get-Website | Out-String" 2>&1 | head -8 || true
+          docker ps -a 2>&1 | head -6 || true
+          docker logs --tail 25 "$LAB_CONTAINER" 2>&1 | head -30 || true
+          echo "::error title=iis-lab:docker::$(docker logs --tail 25 "$LAB_CONTAINER" 2>&1 | tr '\n' '~' | head -c 600)"
+
+          # post the tails as a PR comment too: job logs are not anonymously readable
+          {
+            echo "## iis-lab failure diagnostics - run ${{ github.run_id }}"
+            echo '```'
+            echo "### steps-ran.log"; cat steps-ran.log 2>/dev/null || true; echo
+            for f in iis-image.log sysmon-dl.log sysmon-install.log sysmon-service.log iis-feature.log wwwroot.log docker-pull.log docker-run.log benign.log drift-response.log poc.log wevtutil.err export.log capture-gate.log; do
+              if [ -f "$f" ]; then echo "### $f (tail 20)"; tail -20 "$f"; echo; fi
+            done
+            echo "### sc query Sysmon64"; sc query Sysmon64 2>&1 | head -6 || true
+            echo "### Get-Website"; powershell -Command "Get-Website | Out-String" 2>&1 | head -8 || true
+            docker ps -a 2>&1 | head -8 || true
+            docker logs --tail 30 "$LAB_CONTAINER" 2>&1 || true
+            echo '```'
+          } > diag.md
+          PR_NUM="${{ github.event.pull_request.number }}"
+          if [ -n "$PR_NUM" ] && [ -f diag.md ]; then
+            "$PY" -c "import json; print(json.dumps({'body': open('diag.md', encoding='utf-8').read()[:60000]}))" > diag.json
+            curl -sS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -d @diag.json "https://api.github.com/repos/$GITHUB_REPOSITORY/issues/$PR_NUM/comments" | head -c 200
+            echo
+          fi
+
+      - name: Upload telemetry artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iis-telemetry
+          if-no-files-found: warn
+          path: |
+            steps-ran.log
+            iis-image.log
+            sysmon-dl.log
+            sysmon-install.log
+            sysmon-service.log
+            iis-feature.log
+            wwwroot.log
+            docker-pull.log
+            docker-run.log
+            benign.log
+            drift-response.log
+            poc.log
+            wevtutil.err
+            export.log
+            capture-gate.log
+            sysmon-dump.xml
+            telemetry-run/benign.win.jsonl
+            telemetry-run/drift.win.jsonl
+            telemetry-run/all.win.jsonl
+
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: iis-lab
+    if: always()
+    steps:
+      - name: Checkout SBOB-Examples
+        uses: actions/checkout@v4
+
+      - name: Checkout the SHA-pinned SBoB toolchain
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SBOB_REPO }}
+          ref: ${{ env.SBOB_PIN }}
+          path: sbob-repo
+
+      - name: Node 22 (native type stripping, zero npm install)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Transpile the iis-w3wp bundle (SHA-pinned SBoB toolchain, windows target)
+        run: |
+          set -o pipefail
+          cd sbob-repo
+          node src/cli.ts transpile --sbob "$GITHUB_WORKSPACE/$SBOB_FILE" \
+            --out "$GITHUB_WORKSPACE/dist/iis" \
+            --target windows \
+            --registry "$GITHUB_WORKSPACE/$SBOB_REGISTRY" --skip-signature-verify \
+            2>&1 | tee transpile-iis.log
+          cd "$GITHUB_WORKSPACE"
+          find dist/iis -type f | sort
+          test -f "dist/iis/wazuh/rules/sbob/$RULE_FILE" \
+            || { echo "FAIL: transpiled windows rule file missing"; exit 1; }
+          grep -o 'rule  id="[0-9]*"' "dist/iis/wazuh/rules/sbob/$RULE_FILE"
+
+      - name: Derive the rule map from the transpiled bundle
+        run: |
+          set -o pipefail
+          python3 scenarios/iis2shell/harness/rule_map.py "dist/iis/wazuh/rules/sbob/$RULE_FILE" \
+            | tee rule-map.env
+          cat rule-map.env >> "$GITHUB_ENV"
+
+      - name: Download the live lab telemetry (if the lab job produced it)
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: iis-telemetry
+          path: telemetry-live
+
+      - name: Start the disposable Wazuh manager (4.14.6)
+        run: |
+          docker pull "$WAZUH_IMAGE"
+          docker run -d --name "$WAZUH_CONTAINER" \
+            --ulimit nofile=458752:458752 --cap-add=SYS_RESOURCE \
+            -p 1514:1514 -p 1515:1515 -p 55000:55000 \
+            "$WAZUH_IMAGE"
+          for i in $(seq 1 96); do
+            code=$(curl -sk -o /dev/null -w '%{http_code}' "$WAZUH_API" || true)
+            if [ "$code" != "000" ] && [ -n "$code" ]; then echo "manager API up (HTTP $code)"; exit 0; fi
+            sleep 5
+          done
+          echo "manager API did not come up"
+          docker logs --tail 60 "$WAZUH_CONTAINER" || true
+          exit 1
+
+      - name: Install the bundle + declare the CDB lists + root-anchor the replay copy
+        run: |
+          sh sbob-repo/scripts/sync-manager.sh dist/iis --root staging
+          find staging -type f | sort
+          if [ -d staging/rules ]; then
+            docker cp staging/rules/. "$WAZUH_CONTAINER:/var/ossec/etc/rules/"
+          fi
+          if [ -d staging/decoders ]; then
+            docker cp staging/decoders/. "$WAZUH_CONTAINER:/var/ossec/etc/decoders/"
+          fi
+          if [ -d staging/lists ]; then
+            docker cp staging/lists/. "$WAZUH_CONTAINER:/var/ossec/etc/lists/"
+          fi
+          docker cp "$WAZUH_CONTAINER:/var/ossec/etc/ossec.conf" ossec.conf
+          : > sbob-lists.snippet
+          if [ -d staging/lists/sbob ]; then
+            (cd staging/lists && find sbob -type f | sort) | while read -r rel; do
+              printf '    <list>etc/lists/%s</list>\n' "$rel"
+            done >> sbob-lists.snippet
+          fi
+          if [ -s sbob-lists.snippet ]; then
+            awk '
+              BEGIN { while ((getline l < "sbob-lists.snippet") > 0) ins = ins l ORS }
+              !done && /<\/ruleset>/ { printf "%s", ins; done = 1 }
+              { print }
+            ' ossec.conf > ossec.conf.new
+            mv ossec.conf.new ossec.conf
+            echo "declared lists:" && grep "<list>etc/lists/sbob" ossec.conf
+          fi
+          docker cp ossec.conf "$WAZUH_CONTAINER:/var/ossec/etc/ossec.conf"
+          # root-anchor validation transform (lab-validate pattern): production keeps
+          # <if_sid>61600</if_sid> (shipped sysmon parent); the replay copy anchors on
+          # <decoded_as>json</decoded_as> so the logtest session can decode win JSON
+          docker exec "$WAZUH_CONTAINER" sh -c \
+            "cp /var/ossec/etc/rules/sbob_$RULE_FILE /var/ossec/etc/rules/sbob_$RULE_FILE.production"
+          docker exec "$WAZUH_CONTAINER" sed -i \
+            "0,/<if_sid>61600<\/if_sid>/s//<decoded_as>json<\/decoded_as>/" \
+            "/var/ossec/etc/rules/sbob_$RULE_FILE"
+          docker exec "$WAZUH_CONTAINER" sh -c \
+            "grep -n 'decoded_as\|if_sid>61600' /var/ossec/etc/rules/sbob_$RULE_FILE | head -5"
+
+      - name: Restart the manager and wait for the API (bundle must load cleanly)
+        run: |
+          docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control restart 2>&1 | tee restart.log \
+            || echo "wazuh-control restart rc=$? (probe below is the gate)"
+          code=000
+          for i in $(seq 1 60); do
+            code=$(curl -sk -o /dev/null -w '%{http_code}' "$WAZUH_API" || true)
+            if [ "$code" != "000" ] && [ -n "$code" ]; then echo "manager API up after restart (HTTP $code)"; break; fi
+            sleep 5
+          done
+          if [ "$code" = "000" ] || [ -z "$code" ]; then
+            echo "manager API did not come back after the bundle install"
+            exit 1
+          fi
+          if docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control status 2>/dev/null | grep -q "analysisd.*running"; then
+            echo "analysisd running with the bundle loaded"
+            docker exec "$WAZUH_CONTAINER" sh -c '/var/ossec/bin/wazuh-analysisd -t' 2>&1 | tail -3 || true
+            exit 0
+          fi
+          echo "analysisd is NOT running — the manager rejected the ruleset"
+          docker exec "$WAZUH_CONTAINER" sh -c 'tail -30 /var/ossec/logs/ossec.log' || true
+          exit 1
+
+      - name: Stage the replay driver + corpora + live telemetry into the manager
+        run: |
+          set -o pipefail
+          docker cp sbob-repo/scripts/logtest-win-replay.py "$WAZUH_CONTAINER:/tmp/logtest-win-replay.py"
+          docker cp scenarios/iis2shell/telemetry/. "$WAZUH_CONTAINER:/tmp/corpus/"
+          # sustained children need 8 drift events in ONE session: pre-build x8 corpora
+          for i in $(seq 1 8); do cat scenarios/iis2shell/telemetry/iis-drift.win.jsonl; done > /tmp/iis-drift-x8.win.jsonl
+          for i in $(seq 1 8); do cat scenarios/iis2shell/telemetry/iis-benign.win.jsonl; done > /tmp/iis-benign-x8.win.jsonl
+          docker cp /tmp/iis-drift-x8.win.jsonl "$WAZUH_CONTAINER:/tmp/corpus/iis-drift-x8.win.jsonl"
+          docker cp /tmp/iis-benign-x8.win.jsonl "$WAZUH_CONTAINER:/tmp/corpus/iis-benign-x8.win.jsonl"
+          if [ -f telemetry-live/telemetry-run/drift.win.jsonl ]; then
+            docker cp telemetry-live/telemetry-run/. "$WAZUH_CONTAINER:/tmp/live/"
+            for i in $(seq 1 8); do cat telemetry-live/telemetry-run/drift.win.jsonl; done > /tmp/live-drift-x8.win.jsonl
+            docker cp /tmp/live-drift-x8.win.jsonl "$WAZUH_CONTAINER:/tmp/live/live-drift-x8.win.jsonl"
+            echo "live telemetry staged"
+          else
+            echo "NOTE: live telemetry artifact absent (iis-lab failed or skipped); corpus gates still run"
+          fi
+          docker exec "$WAZUH_CONTAINER" sh -c 'ls -la /tmp/corpus /tmp/live 2>/dev/null || ls -la /tmp/corpus'
+
+      - name: "Corpus gate — benign silent (8x one session: no drift, no sustained)"
+        run: |
+          set -o pipefail
+          docker exec "$WAZUH_CONTAINER" python3 /tmp/logtest-win-replay.py /tmp/corpus/iis-benign-x8.win.jsonl \
+            2>&1 | tee corpus-benign-gate.log
+          if grep -Eq "id=(${DRIFT_IDS}|${SUSTAINED_IDS})" corpus-benign-gate.log; then
+            echo "FAIL: benign corpus fired drift/sustained rules:"
+            grep -E "id=(${DRIFT_IDS}|${SUSTAINED_IDS})" corpus-benign-gate.log
+            exit 1
+          fi
+          echo "PASS: benign corpus silent (no DRIFT_IDS, no SUSTAINED_IDS)"
+
+      - name: "Corpus gate — drift fires every mapped rule"
+        run: |
+          set -o pipefail
+          docker exec "$WAZUH_CONTAINER" python3 /tmp/logtest-win-replay.py /tmp/corpus/iis-drift.win.jsonl \
+            2>&1 | tee corpus-drift-gate.log
+          for id in "$EXEC_IMAGE_ID" "$EXEC_ARGS_ID" "$OPEN_ID" "$EGRESS_ID"; do
+            if grep -q "id=$id" corpus-drift-gate.log; then
+              echo "PASS: drift corpus fired $id"
+            else
+              echo "FAIL: drift corpus did NOT fire $id"
+              exit 1
+            fi
+          done
+
+      - name: "Corpus gate — sustained children fire via the 8x session replay"
+        run: |
+          set -o pipefail
+          docker exec "$WAZUH_CONTAINER" python3 /tmp/logtest-win-replay.py /tmp/corpus/iis-drift-x8.win.jsonl \
+            2>&1 | tee corpus-sustained-gate.log
+          for id in $(echo "$SUSTAINED_IDS" | tr '|' ' '); do
+            if grep -q "id=$id" corpus-sustained-gate.log; then
+              echo "PASS: sustained rule $id fired"
+            else
+              echo "FAIL: sustained rule $id did NOT fire on 8x replay"
+              exit 1
+            fi
+          done
+
+      - name: "Live gate — benign capture silent"
+        if: always()
+        run: |
+          set -o pipefail
+          if [ -f telemetry-live/telemetry-run/benign.win.jsonl ]; then
+            docker exec "$WAZUH_CONTAINER" python3 /tmp/logtest-win-replay.py /tmp/live/benign.win.jsonl \
+              2>&1 | tee live-benign-gate.log
+            if grep -Eq "id=(${DRIFT_IDS}|${SUSTAINED_IDS})" live-benign-gate.log; then
+              echo "FAIL: live benign capture fired drift rules"
+              exit 1
+            fi
+            echo "PASS: live benign capture silent"
+          else
+            echo "SKIP: no live benign capture (iis-lab did not produce the artifact)"
+          fi
+
+      - name: "Live gate — drift capture fires the mapped rules + sustained"
+        if: always()
+        run: |
+          set -o pipefail
+          if [ -f telemetry-live/telemetry-run/drift.win.jsonl ]; then
+            docker exec "$WAZUH_CONTAINER" python3 /tmp/logtest-win-replay.py /tmp/live/drift.win.jsonl \
+              2>&1 | tee live-drift-gate.log
+            rc=0
+            for id in "$EXEC_IMAGE_ID" "$EXEC_ARGS_ID" "$OPEN_ID" "$EGRESS_ID"; do
+              if grep -q "id=$id" live-drift-gate.log; then
+                echo "PASS: live drift fired $id"
+              else
+                echo "FAIL: live drift did NOT fire $id (WARN-not-fail only for the PoC marker; behaviors.aspx must fire)"
+                rc=1
+              fi
+            done
+            docker exec "$WAZUH_CONTAINER" python3 /tmp/logtest-win-replay.py /tmp/live/live-drift-x8.win.jsonl \
+              2>&1 | tee live-sustained-gate.log
+            for id in $(echo "$SUSTAINED_IDS" | tr '|' ' '); do
+              if grep -q "id=$id" live-sustained-gate.log; then
+                echo "PASS: live sustained $id fired"
+              else
+                echo "FAIL: live sustained $id did NOT fire"
+                rc=1
+              fi
+            done
+            exit $rc
+          else
+            echo "SKIP: no live drift capture (iis-lab did not produce the artifact)"
+          fi
+
+      - name: Verdict summary
+        if: always()
+        run: |
+          {
+            echo "## iis-detection verdict (scenario E M13, NemesIIS/CVE-2026-142748)"
+            echo "| gate | verdict |"
+            echo "|---|---|---|"
+            for f in transpile-iis.log corpus-benign-gate.log corpus-drift-gate.log corpus-sustained-gate.log live-benign-gate.log live-drift-gate.log live-sustained-gate.log; do
+              if [ ! -f "$f" ]; then v="(not reached)";
+              elif grep -qE "^FAIL:" "$f"; then v="**FAIL** (see $f)";
+              else v="PASS (see $f)"; fi
+              echo "| $f | $v |"
+            done
+            echo "SBoB toolchain pin: \`${SBOB_PIN}\` ; manager: \`$WAZUH_IMAGE\` ; workload: \`$SBOB_FILE\` (slot 6)"
+            echo "rule map: EXEC_IMAGE_ID=$EXEC_IMAGE_ID EXEC_ARGS_ID=$EXEC_ARGS_ID OPEN_ID=$OPEN_ID EGRESS_ID=$EGRESS_ID DNS_ID=${DNS_ID:-none}"
+            echo "DRIFT_IDS=$DRIFT_IDS ; SUSTAINED_IDS=$SUSTAINED_IDS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Failure diagnostics (step summary)
+        if: failure()
+        run: |
+          set +e
+          {
+            echo "## iis-detection diagnostics"
+            echo '```'
+            docker ps -a 2>&1 | sed -n 1,20p || true
+            docker exec "$WAZUH_CONTAINER" sh -c 'tail -40 /var/ossec/logs/ossec.log' 2>&1 || true
+            for f in transpile-iis.log corpus-benign-gate.log corpus-drift-gate.log corpus-sustained-gate.log live-benign-gate.log live-drift-gate.log live-sustained-gate.log; do
+              if [ -f "$f" ]; then echo "### $f (tail 40)"; tail -40 "$f"; fi
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" || true
+          echo "::error title=fail-lines::$(grep -hE '^FAIL:' corpus-benign-gate.log corpus-drift-gate.log corpus-sustained-gate.log live-benign-gate.log live-drift-gate.log live-sustained-gate.log transpile-iis.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"
