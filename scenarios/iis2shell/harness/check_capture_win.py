@@ -7,7 +7,10 @@ Asserts, over every event in each given corpus/capture file:
      destinationIp must be 127.0.0.1 (loopback stand-in) or the declared
      internal backend 10.96.100.50; every EID 22 queryResults address token
      likewise (a token counts as an address only if it is a real IPv4 literal
-     or contains ':' — DNS names like c2.stand-in.invalid are NOT addresses)
+     or an IPv6-shaped literal — hex digits/colons/dots with at least one ':'.
+     Sysmon answer strings look like "type:  5 c2.stand-in.invalid;::ffff:127.0.0.1;"
+     so tokens like "type:" or "5" must NOT count as addresses, and DNS names
+     like c2.stand-in.invalid are NOT addresses either)
   3. declared drift only where expected (informational print, not a gate)
 
 Prints PASS/FAIL lines; exit 1 on any FAIL (the lane greps '^FAIL:').
@@ -20,10 +23,14 @@ DECLARED_EGRESS = {"10.96.100.50"}  # sbobs/workload/iis-w3wp.yaml egress[0]
 LOOPBACK = {"127.0.0.1", "::1", "0:0:0:0:0:0:0:1"}
 ALLOWED_EGRESS = DECLARED_EGRESS | LOOPBACK
 IPV4 = re.compile(r"^(\d{1,3}\.){3}\d{1,3}$")
+IPV6 = re.compile(r"^[0-9a-fA-F:.]+$")
 
 
 def is_address(tok: str) -> bool:
-    return bool(IPV4.match(tok)) or (":" in tok)
+    if IPV4.match(tok):
+        return True
+    # IPv6-shaped literal only: hex digits, colons, dots (v4-mapped), and a real ':'
+    return ":" in tok and bool(IPV6.match(tok))
 
 
 def check_file(path: str) -> int:

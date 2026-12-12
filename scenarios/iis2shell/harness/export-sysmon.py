@@ -65,6 +65,17 @@ def local(tag: str) -> str:
     return tag.split("}", 1)[-1]
 
 
+def decode_bytes(b: bytes) -> str:
+    """wevtutil output redirected to a file can come out UTF-16 (observed even byte
+    counts on the windows runner), so detect the encoding instead of assuming UTF-8."""
+    if b.startswith(b"\xff\xfe") or b.startswith(b"\xfe\xff"):
+        return b.decode("utf-16")
+    if b[:512].count(0) > 20:
+        enc = "utf-16-le" if (len(b) > 1 and b[1] == 0) else "utf-16-be"
+        return b.decode(enc, errors="replace")
+    return b.decode("utf-8-sig", errors="replace")
+
+
 def parse_wevtutil_xml(raw: str) -> list[dict]:
     """Convert wevtutil /f:XML output into the rec dicts to_wazuh_event expects.
 
@@ -154,15 +165,15 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.raw_file:
-        raw = open(args.raw_file, encoding="utf-8-sig").read()
+        raw = decode_bytes(open(args.raw_file, "rb").read())
     else:
         out = subprocess.run(
             ["wevtutil", "qe", "Microsoft-Windows-Sysmon/Operational", "/f:XML", "/c:100000", "/rd:true"],
-            capture_output=True, text=True)
+            capture_output=True)
         if out.returncode != 0:
-            print(f"FAIL: wevtutil export rc={out.returncode}: {out.stderr[:400]}", file=sys.stderr)
+            print(f"FAIL: wevtutil export rc={out.returncode}: {decode_bytes(out.stderr)[:400]}", file=sys.stderr)
             return 1
-        raw = out.stdout
+        raw = decode_bytes(out.stdout)
 
     if raw.lstrip("\ufeff").strip().startswith("<"):
         events = parse_wevtutil_xml(raw)
@@ -173,6 +184,7 @@ def main() -> int:
             events = [json.loads(l) for l in raw.splitlines() if l.strip().startswith("{")]
         if isinstance(events, dict):
             events = [events]
+    print(f"parsed {len(events)} raw event records from raw input")
 
     scope = args.scope_image.strip().lower()
     child_guids: set[str] = set()
