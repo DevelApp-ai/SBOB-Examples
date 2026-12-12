@@ -66,13 +66,17 @@ def local(tag: str) -> str:
 
 
 def parse_wevtutil_xml(raw: str) -> list[dict]:
-    """Convert wevtutil /f:XML output into the rec dicts to_wazuh_event expects."""
-    raw = raw.lstrip("\ufeff").strip()
-    root = ET.fromstring(raw)
+    """Convert wevtutil /f:XML output into the rec dicts to_wazuh_event expects.
+
+    wevtutil can emit several concatenated <Events> documents (paging with /c + /rd),
+    so parse each <Event ...>...</Event> block individually instead of one root parse.
+    """
+    import re
+    raw = raw.lstrip("\ufeff")
+    blocks = re.findall(r"<Event\b.*?</Event\s*>", raw, flags=re.S)
     events = []
-    for ev in root.iter():
-        if local(ev.tag) != "Event":
-            continue
+    for block in blocks:
+        ev = ET.fromstring(block)
         rec = {"System": {}, "EventData": {}}
         for child in ev:
             ln = local(child.tag)

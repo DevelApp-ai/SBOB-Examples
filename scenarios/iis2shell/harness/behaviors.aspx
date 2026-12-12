@@ -25,7 +25,9 @@
         ' 3) webshell-shaped write under declared wwwroot: EXPECTED SILENT on the windows path
         '    rule (Sysmon EID 11 flag-blind, TDS 8.2) and NOT blocked by AppLocker (exec-only
         '    policy) — honest residual in both lanes; exec drift catches it one step later
-        results.Add(TryLeg("wwwroot-write", Sub() System.IO.File.WriteAllText("C:\\inetpub\\wwwroot\\shell.aspx", "<%@ Page Language=\\\"VB\\\" %>")))
+        ' NOTE: the write content must not contain a literal `<%` — the ASP.NET page parser
+        ' scans for it even inside server script strings and breaks the VB compile (BC32017)
+        results.Add(TryLeg("wwwroot-write", Sub() System.IO.File.WriteAllText("C:\\inetpub\\wwwroot\\shell.aspx", "<" & "%@ Page Language=""VB"" %" & "> webshell stand-in")))
         ' 4) egress drift: loopback-only connect attempt, no listener (detection: 100636;
         '    enforce lane blocks it at the firewall). Multi-statement leg, kept out of the
         '    lambda because VB rejects `New X().Method()` as a single-line expression.

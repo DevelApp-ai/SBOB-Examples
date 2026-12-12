@@ -150,6 +150,14 @@ jobs:
           Get-ChildItem C:\inetpub\wwwroot | Select-Object Name, Length, LastWriteTime | Format-Table | Out-String | Tee-Object -FilePath wwwroot.log
           Add-Content steps-ran.log 'OK stage-pages'
 
+      - name: Mark benign window start (before any HTTP request, so the first w3wp start is in-window)
+        shell: bash
+        run: |
+          B0=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
+          echo "B0=$B0" >> "$GITHUB_ENV"
+          echo "benign window starts at $B0"
+          echo "OK mark-b0" >> steps-ran.log
+
       - name: Start the pre-patch PoC container (marker leg only, best-effort)
         shell: bash
         run: |
@@ -158,6 +166,8 @@ jobs:
           # the PoC marker leg (WARN-not-fail). Docker Desktop's daemon can lag on the
           # runner — wait for it, retry the pull, but never kill the job over it.
           set +e
+          # best-effort daemon start (Docker Desktop service can be down on a fresh runner)
+          sc query com.docker.service >> docker-pull.log 2>&1 && net start com.docker.service >> docker-pull.log 2>&1
           for i in $(seq 1 45); do
             if docker info >/dev/null 2>&1; then echo "docker daemon up (try $i)" >> docker-pull.log; break; fi
             sleep 2
@@ -203,15 +213,15 @@ jobs:
         run: |
           echo "START benign" >> steps-ran.log
           set +e   # a single curl rc must not kill the step under the default -e; we log rc instead
-          B0=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
+          # B0 was marked before the first HTTP request (mark-b0 step)
           for i in 1 2; do
             curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx?i=$i" >> benign.log 2>&1
             echo "request $i rc=$?" >> benign.log
           done
           # app-pool restart INSIDE the benign window: w3wp start (EID 1) + page recompile
           # (EID 11 under Temporary ASP.NET Files) are declared behavior and must stay silent
-          # (forward slashes: Git Bash eats unquoted backslashes and MSYS mangles quoted ones)
-          "C:/Windows/System32/inetsrv/iisreset.exe" /noforce >> benign.log 2>&1; echo "iisreset rc=$?" >> benign.log
+          powershell -NoProfile -Command "Import-Module WebAdministration; Restart-WebAppPool -Name DefaultAppPool" >> benign.log 2>&1
+          echo "app-pool restart rc=$?" >> benign.log
           sleep 3
           for i in 3 4; do
             curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx?i=$i" >> benign.log 2>&1
