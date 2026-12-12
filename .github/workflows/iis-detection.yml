@@ -37,6 +37,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 env:
   # SHA-pinned toolchain (TDS §7/§8; PR #55 = windows drive-letter path compiler fix, issue #54)
@@ -179,6 +180,8 @@ jobs:
       - name: Failure diagnostics (public annotations + artifact logs)
         if: failure()
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set +e
           for f in iis-image.log sysmon-dl.log install.log poc.log export.log capture-gate.log; do
@@ -189,6 +192,24 @@ jobs:
           docker ps -a 2>&1 | head -6 || true
           docker logs --tail 25 "$LAB_CONTAINER" 2>&1 | head -30 || true
           echo "::error title=iis-lab:docker::$(docker logs --tail 25 "$LAB_CONTAINER" 2>&1 | tr '\n' '~' | head -c 600)"
+
+          # post the tails as a PR comment too: job logs are not anonymously readable
+          {
+            echo "## iis-lab failure diagnostics - run ${{ github.run_id }}"
+            echo '```'
+            for f in iis-image.log sysmon-dl.log install.log poc.log export.log capture-gate.log; do
+              if [ -f "$f" ]; then echo "### $f (tail 20)"; tail -20 "$f"; echo; fi
+            done
+            docker ps -a 2>&1 | head -8 || true
+            docker logs --tail 30 "$LAB_CONTAINER" 2>&1 || true
+            echo '```'
+          } > diag.md
+          PR_NUM="${{ github.event.pull_request.number }}"
+          if [ -n "$PR_NUM" ] && [ -f diag.md ]; then
+            "$PY" -c "import json; print(json.dumps({'body': open('diag.md', encoding='utf-8').read()[:60000]}))" > diag.json
+            curl -sS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -d @diag.json "https://api.github.com/repos/$GITHUB_REPOSITORY/issues/$PR_NUM/comments" | head -c 200
+            echo
+          fi
 
       - name: Upload telemetry artifacts
         if: always()
