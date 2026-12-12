@@ -6,7 +6,9 @@ replayed via scripts/logtest-win-replay.py with log_format=json).
 
 - iis-benign.win.jsonl: w3wp.exe start (declared image+args), declared opens
   (wwwroot read, Temporary ASP.NET Files write, inetpub logs write), declared
-  egress (10.96.100.50:8080), one inbound EID 3 (initiated=false, port 80).
+  egress (10.96.100.50:8080 plus the declared DNS name
+  app-backend.web-tier.svc.cluster.local., exercised via EID 22), one inbound
+  EID 3 (initiated=false, port 80).
 - iis-drift.win.jsonl: the four post-exploit behavior shapes as w3wp children:
   cmd.exe spawn (image drift 100616), powershell.exe spawn (image drift),
   w3wp with undeclared args (args drift 100606), webshell drop to

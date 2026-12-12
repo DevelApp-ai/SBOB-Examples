@@ -31,7 +31,10 @@ permissions:
 
 env:
   SBOB_REPO: DevelApp-ai/Software-Bill-of-Behavior
-  SBOB_PIN: e0271464d0b8a90183e61deefd8b34471687be41
+  # aed72027 = SBoB PR #55 (Windows drive-letter path compiler for C:\ paths in
+  #   execs[]/opens[]) — required for the iis-w3wp Windows-form declarations.
+  #   Supersedes e0271464 for the WINDOWS target only; linux lanes keep the old pin.
+  SBOB_PIN: aed72027d34c8007115599c4aeb3f7778285f7cd
   SBOB_FILE: sbobs/workload/iis-w3wp.yaml
   SBOB_REGISTRY: sbobs/registry.yaml
   WAZUH_IMAGE: wazuh/wazuh-manager:4.14.6

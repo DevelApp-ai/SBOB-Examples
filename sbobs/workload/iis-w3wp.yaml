@@ -22,8 +22,10 @@
 #     leg is expected-silent on the Windows path rule and is caught one step
 #     later by the exec drift when the shell runs (same shape as scenario C's
 #     in-JVM defineClass leg).
-#   - egress: the declared internal backend only. A C2 callback to any other
-#     peer is drift (the loopback stand-in is never declared).
+#   - egress: the declared internal backend only (IP 10.96.100.50:8080 and
+#     the cluster DNS name app-backend.web-tier.svc.cluster.local.). A C2
+#     callback to any other peer or name is drift (the loopback stand-in is
+#     never declared).
 #   - ingress: internet-facing on 80/443 by design — the pre-auth HTTP entry
 #     is the attack surface, not drift.
 #   - target: transpile with --target windows (Sysmon eventchannel codegen,
@@ -41,7 +43,7 @@ spec:
   imageID: mcr.microsoft.com/windows/servercore/iis:windowsservercore-ltsc2025@sha256:d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a2b3c4
   execs:
   - path: "C:\\Windows\\System32\\inetsrv\\w3wp.exe"
-    args: ["C:\\Windows\\System32\\inetsrv\\w3wp.exe", "-ap", "…"]
+    args: ["C:\\Windows\\System32\\inetsrv\\w3wp.exe", "-ap", "⋯"]
   opens:
   - flags: [O_RDONLY]
     path: "C:\\inetpub\\wwwroot\\*"
@@ -57,6 +59,7 @@ spec:
   - identifier: internal-app-backend
     type: internal
     ipAddresses: [10.96.100.50/32]
+    dnsNames: ["app-backend.web-tier.svc.cluster.local."]
     ports: [{name: TCP-8080, protocol: TCP, port: 8080}]
   ingress:
   - identifier: internet

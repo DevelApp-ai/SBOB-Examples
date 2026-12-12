@@ -4,7 +4,9 @@ Lane: `.github/workflows/iis-detection.yml` (corpus increment; the live
 windows-2025 harness lands in the follow-up increment).
 
 Workload contract: `sbobs/workload/iis-w3wp.yaml` (slot 6, band 1006xx,
-transpiled `--target windows` at SBoB pin `e0271464`).
+transpiled `--target windows` at SBoB pin `aed72027d34c8007115599c4aeb3f7778285f7cd`
+(PR #55, Windows drive-letter path compiler — required for the `C:\` path
+declarations; the linux-target lanes keep pin `e0271464`).
 
 ## Verdicts
 
