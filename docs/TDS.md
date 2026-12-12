@@ -1,6 +1,6 @@
 # TDS: SBOB-Examples — the agent-framework compromise, replayed against SBoB
 
-**Status:** v1.4 (2026-12-09; adds scenario E NemesIIS, the first Windows target, issue #35 — v1.3 2026-11-18 generalized the repo into a two-scenario harness and added PHP2Shell, Lars's direction)
+**Status:** v1.5 (2026-12-12; adds scenario F TerraformProvider2Creds, the poisoned/trojanized-provider supply-chain class behind the HashiCorp CI breach, issue #39 — v1.4 2026-12-09 added scenario E NemesIIS, the first Windows target, issue #35; v1.3 2026-11-18 generalized the repo into a two-scenario harness and added PHP2Shell, Lars's direction)
 **Repo:** DevelApp-ai/SBOB-Examples (public)
 **Spec owner:** Lars. **Delivery:** org decisions #26–#29 (squash merges, agents
 merge their own PRs when green with their own tests). Milestones tracked as
@@ -15,7 +15,7 @@ The repo's question (Lars, chat 2026-11-18):
 > Is SBoB good enough? Replay real compromises and measure, with committed
 > evidence, what each SBoB layer would have changed.
 
-Five scenarios, deliberately different in entry vector and platform:
+Six scenarios, deliberately different in entry vector and platform:
 
 | Scenario | Class | Entry vector | What SBoB engages |
 |---|---|---|---|
@@ -24,10 +24,11 @@ Five scenarios, deliberately different in entry vector and platform:
 | **C: Java2Shell** (CVE-2026-114938) | runtime exploit: a CVE | JVM post-RCE behaviors on a Java 17 fixture | no supply-chain gate; runtime detection slot 3 (band 1003xx); in-JVM defineClass expected-silent |
 | **D: NGINX2Root** (CVE-2026-123007 + kernel SCTP LPE) | runtime exploit: a CVE + LPE | web-server worker compromise + host escape | no supply-chain gate; worker detection slot 4 (1004xx) + host-scope signature slot 5 (1005xx); kernel LPE invisible to userspace audit |
 | **E: NemesIIS** (CVE-2026-142748) | runtime exploit: platform code injection (CWE-94) in ASP.NET dynamic compilation | one pre-auth HTTP request; a stock IIS default site is enough | no supply-chain gate (limitation 9.0); **first Windows replay**: Sysmon eventchannel detection + AppLocker enforcement, slot 6 (band 1006xx) |
+| **F: TerraformProvider2Creds** (HashiCorp CI breach HCSEC-2026-64, 2026-12-05; trojanized `terraform-provider-awsbeta`, July 2026) | supply-chain: poisoned provider release + runtime provider exfil | Registry-sync/signing credentials stolen from the terraform-provider repos, so a malicious provider version is pulled by `terraform init`; or a provider binary that reads cloud keys and POSTs them to a collection server on plugin load | supply-chain gates on the provider/CLI upgrade PR (fail-closed refusal, canary, scored diff, the surviving layer when signing keys are stolen); runtime detection slot 7 (band 1007xx): credential-file opens drift + undeclared egress connect; enforcement: profile-limited egress fails the exfil POST closed |
 
 The contrast is the point: which layers engage for which compromise class,
 and where each honestly does not reach. Milestones M1–M5 = A; M6–M7 = B; M8 = C;
-M9–M10 = D; M13 = E.
+M9–M10 = D; M13 = E; M14 = F.
 
 Per-layer effect for scenario A (2026-11-17):
 
@@ -139,6 +140,9 @@ scenarios/
   iis2shell/   scenario E: NemesIIS (issue #35) — Windows IIS harness in a
                disposable Windows container, Sysmon telemetry windows,
                AppLocker enforcement lane
+  terraform-provider/  scenario F: trojanized provider replay (issue #39) —
+                     terraform CLI + plugin harness in a disposable container,
+                     loopback sink, synthetic cloud-credential fixtures
 upstream/
   corpus-1.26.0/   vendored microsoft/agent-framework pytest corpus at tag
                    python-1.26.0 (MIT; attribution headers preserved)
@@ -364,6 +368,20 @@ enforcement (AppLocker) legs against a real compromise.
   rules, benign silent; AppLocker blocks all four behaviors live with the
   benign run green; evidence committed under `docs/iis2shell/` with STAMP
   sections; expected-verdict lane discipline (never permanently red).
+### Scenario F: TerraformProvider2Creds (M14, issue #39) — provider supply-chain + exfil replay
+
+Grounding: the 2026-12-05 HashiCorp CI breach (HCSEC-2026-64): two bot accounts pushed malicious Actions workflows into 12 repos incl. all five official terraform-provider-* repos; stolen material included Terraform Registry sync tokens, Artifactory tokens and release-signing credentials, exfiltrated incl. via HTTP POST to a raw-IP collection server and base64/hex-encoded secrets in run logs; HashiCorp verified published releases (no evidence the Signore key was exfiltrated) but suspended HCP Terraform 2026-12-09 after unauthorized access. Plus the July 2026 trojanized-provider campaign (Zscaler ThreatLabz): `terraform-provider-awsbeta_v1.0.0` executed on provider load, dropping the FLATROOF stealer (browser/terminal/wallet creds; C2 via Telegram Bot API, GitHub API polling, HTTP webhook) and the ROOFDECK backdoor (C2 discovery via local config, RSA-signed Pastebin dead drop, Nostr metadata). Lars's question (chat 2026-12-12): can SBoB identify supply-chain problems from the HashiCorp breach, main case a provider that sends keys to a collection server.
+
+#### M14: TerraformProvider2Creds replay — upgrade gate + runtime detection + enforcement
+- `scenarios/terraform-provider/`: disposable container running a real `terraform init/plan` against a fixture backend; a reconstructed trojanized provider plugin (awsbeta-shaped: runs on plugin load, reads synthetic `~/.aws/credentials`, `~/.terraform.d/credentials.tfrc` fixture tree + env sweep, POSTs zlib+base64 JSON to the loopback sink). Clean provider version as control.
+- `sbobs/workload/terraform-cli.yaml`: slot 7 -> rule band 1007xx (registry entry). Contract: execs = terraform + declared provider plugins; opens = workspace *.tf read, .terraform lock/plugins cache, state backend; egress = registry.terraform.io + declared mirror only; credential paths undeclared.
+- Layer 1: provider/CLI upgrade-PR gate — `sbobforge generate` + `sbobctl diff --fail-on mandatory` on the version bump (the Dependabot/Renovate path), Gate A fail-closed on unsigned/registry-less entries (`sbobctl verify`), Gate C canary on the artifact; records that signature checks + lock-file checksums are the layers stolen keys defeat, so the behavior diff is the surviving gate.
+- Layer 2: detection lane `terraform-detection.yml` (wazuh-manager 4.14.6 pinned, SBoB @ `e0271464`): transpile the terraform-cli bundle; replay live-captured auditd windows from the harness: expect opens drift on the credential fixtures + connect drift (egress base 1007xx) to the sink peer; honest expected absences: exec drift for code inside the declared provider process (scenario A 100211 precedent), DNS resolution via declared resolver (DNS-blind, limitation 9.3).
+- Layer 3: enforcement lane `terraform-enforce.yml`: profile-limited egress (NetworkPolicy/seccomp) makes the exfil POST fail closed; benign provider run unaffected.
+- Safety boundary unchanged (TDS §4): loopback-only sink, synthetic creds, zero non-loopback sockets asserted, watermark headers, disposable container only.
+- Honest limitations recorded: C2 discovery via Pastebin/Nostr/Telegram/GitHub API can ride declared egress (detection weak there, enforcement is the control); kernel-level invisible; provenance (stolen registry token) out of SBoB scope, covered by `sbobctl verify` + Gate A, not by diff.
+- **Accept:** upgrade-gate lane green with expected verdicts; malicious harness telemetry fires the mapped 1007xx drift rules, benign silent; enforcement blocks the exfil POST live with benign green; evidence committed under `docs/terraform-provider/` with STAMP sections.
+
 ## 7. CI lane design (org lessons applied)
 
 - **Expected-verdict assertions, never permanently red lanes:** gates run
@@ -437,6 +455,8 @@ enforcement (AppLocker) legs against a real compromise.
    any vacuous-green/loader defect found gets the M6/#42 treatment upstream
    (fix the transpiler first, re-pin, go green for real).
 
+7. **Scenario F (issue #39) extends the blind spots to the provider supply chain:** a poisoned provider release is caught by the upgrade gates only as behavior (signature and lock-file checks are exactly what stolen signing keys defeat); runtime detection sees credential-file opens and undeclared egress but is DNS-blind and blind to code inside the declared provider process; C2 channels riding declared egress (Telegram/GitHub/Pastebin APIs) are detection-weak, so the Enforce tier is the real control for the exfil leg.
+
 ## 10. References
 
 - Wiz advisory: https://www.wiz.io/blog/malicious-version-of-microsofts-agent-framework-published-to-pypi
@@ -445,6 +465,8 @@ enforcement (AppLocker) legs against a real compromise.
 - Upstream (tests vendored under MIT): https://github.com/microsoft/agent-framework
 - PHP2Shell grounding: https://github.com/DevelApp-ai/Software-Bill-of-Behavior/blob/main/docs/php2shell-scenario.md (CVE-2026-109618/109619, watchtowr FAQ, CISA KEV 2026-10-26)
 - NemesIIS (scenario E): Searchlight Cyber https://www.slcyber.io/research/nemesiis (+ writeup), VulnCheck https://www.vulncheck.com/blog/cve-2026-142748-nemesiis, Huntress https://www.huntress.com/blog/nemesiis-exploitation-iis-aspnet, BleepingComputer https://www.bleepingcomputer.com/news/security/nemesiis-flaw-exposes-microsoft-iis-servers-to-zero-click-attacks/
+- HashiCorp CI breach HCSEC-2026-64 (scenario F): Aikido https://www.aikido.dev/blog/stolen-hashicorp-release-keys-users-at-risk, HashiCorp status https://status.hashicorp.com/incidents/01M9DS6RZCX399J3JDHHHVJ65W, The Register https://www.theregister.com/security/2026/12/07/hashicorps-keys-to-the-kingdom-allegedly-nicked-in-github-raid/5314969
+- Trojanized Terraform provider, July 2026 (scenario F): Zscaler ThreatLabz https://www.zscaler.com/blogs/security-research/suspected-tradertraitor-group-uses-trojanized-terraform-provider-deliver
 - SBOB-Forge: https://github.com/DevelApp-ai/SBOB-Forge
 - Software-Bill-of-Behavior: https://github.com/DevelApp-ai/Software-Bill-of-Behavior
 - Adoption guide: https://github.com/DevelApp-ai/SBOB-Forge/blob/main/docs/adoption.md

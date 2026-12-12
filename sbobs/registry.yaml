@@ -15,3 +15,5 @@ workloads:
   node-host: {slot: 5}
   # scenario E (issue #35, M13): iis-w3wp slot 6 -> rule band 1006xx
   iis-w3wp: {slot: 6}
+  # scenario F (issue #39, M14): terraform-cli slot 7 -> rule band 1007xx
+  terraform-cli: {slot: 7}

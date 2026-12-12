@@ -7,7 +7,7 @@ opinion:
 
 > Is SBoB good enough?
 
-Five scenarios, deliberately different compromise classes and platforms:
+Six scenarios, deliberately different compromise classes and platforms:
 
 - **Scenario A — supply-chain release:** the [2026-11-17 Microsoft
   `agent-framework` PyPI hijack](https://www.wiz.io/blog/malicious-version-of-microsofts-agent-framework-published-to-pypi)
@@ -25,6 +25,7 @@ Five scenarios, deliberately different compromise classes and platforms:
 - **Scenario C — runtime CVE exploit (JVM):** Java2Shell (CVE-2026-114938), post-RCE behaviors on a Java 17 fixture. Milestone M8 (issue #14).
 - **Scenario D — runtime CVE + LPE (web server):** NGINX2Root (CVE-2026-123007 + kernel SCTP LPE), worker and host scopes. Milestones M9-M10 (issue #15).
 - **Scenario E — runtime platform RCE (Windows/IIS):** NemesIIS (CVE-2026-142748), the first Windows scenario: Sysmon detection + AppLocker enforcement. Milestone M13 (issue #35), in progress.
+- **Scenario F — provider supply-chain + runtime exfil:** the [2026-12-05 HashiCorp CI breach](https://www.aikido.dev/blog/stolen-hashicorp-release-keys-users-at-risk) (Registry sync tokens and signing credentials stolen from the terraform-provider repos) and the [July 2026 trojanized `terraform-provider-awsbeta`](https://www.zscaler.com/blogs/security-research/suspected-tradertraitor-group-uses-trojanized-terraform-provider-deliver), which steals keys and POSTs them to a collection server when Terraform loads the provider. Tests the upgrade-PR gates, runtime detection (slot 7) and egress enforcement against a real `terraform init`. Milestone M14 (issue #39), in progress.
 
 ## Scenario A: agent-framework PyPI hijack
 
@@ -100,6 +101,14 @@ not papered over ([docs/TDS.md](docs/TDS.md), limitation 9.0).
 | 2 | **Enforcement in anger (AppLocker)** | The `sbobctl enforce` windows leg (AppLocker policy) blocks all four behaviors for real; benign request serving is unaffected. |
 
 Same stated asymmetry as scenario B ([docs/TDS.md](docs/TDS.md), limitation 9.0): a platform CVE ships no release, so there is no supply-chain layer; SBoB's reach is the post-exploit contract of w3wp.exe + children.
+## Scenario F: TerraformProvider2Creds (HashiCorp breach / trojanized provider)
+
+| # | Defense | What the demo will prove (issue #39, in progress) |
+|---|---------|----------------------|
+| 1 | **Upgrade-PR supply-chain gate** | A provider/CLI version-bump PR runs `sbobforge generate` + `sbobctl diff --fail-on mandatory`; unsigned/registry-less entries fail closed (`sbobctl verify`); the canary profile identifies the stealer. The behavior diff is the surviving layer when signing keys are stolen. |
+| 2 | **Runtime detection (slot 7, band 1007xx)** | A live harness runs a trojanized provider during a real `terraform init`: it reads synthetic `~/.aws/credentials` + env and POSTs to the loopback sink; the mapped drift rules fire on captured auditd telemetry; the benign provider stays silent. |
+| 3 | **Enforcement in anger** | Profile-limited egress (NetworkPolicy/seccomp) fails the exfil POST closed live; the benign terraform run is unaffected. |
+
 ## Run the demos
 
 Everything is loopback-only; the CI asserts that no non-loopback socket is
@@ -128,6 +137,8 @@ The layer lanes run in CI on push/PR (watch them under
 | Scenario D: NGINX2Root detection | `nginx-detection.yml` | worker 100411/100421/100431 + 100401, host module-load 100460 + escape 100511/100521/100501, benign silent — [docs/nginx2root/detection-evidence.md](docs/nginx2root/detection-evidence.md) |
 | Scenario E: NemesIIS detection (planned) | `iis-detection.yml` | slot 6 (1006xx) rules fire on live Sysmon post-exploit telemetry, benign silent — issue #35 |
 | Scenario E: NemesIIS enforcement (planned) | `iis-enforce.yml` | AppLocker blocks all four behaviors live, benign unaffected — issue #35 |
+| Scenario F: provider detection (planned) | `terraform-detection.yml` | slot 7 (1007xx) rules fire on live harness telemetry, benign silent — issue #39 |
+| Scenario F: provider enforcement (planned) | `terraform-enforce.yml` | exfil POST fails closed live, benign unaffected — issue #39 |
 
 The full incident narrative — real 2026-11-17 timeline side-by-side with the
 demo, each layer mapped to "what would have happened when", limitations
@@ -145,6 +156,7 @@ scenarios/agent-framework/   reconstruction of the PyPI hijack (safety policy, T
   php2shell/           post-exploit behavior harness + captured telemetry
   java2shell/          scenario C: Java 17 service fixture + post-RCE harness
   iis2shell/           scenario E: NemesIIS Windows IIS harness (issue #35)
+  terraform-provider/  scenario F: trojanized Terraform provider harness (issue #39)
 upstream/corpus-1.26.0/  the REAL microsoft/agent-framework pytest corpus,
                          vendored at tag python-1.26.0 (MIT) - the baseline
                          profile is generated from upstream's own tests
