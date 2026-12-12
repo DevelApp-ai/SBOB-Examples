@@ -39,10 +39,13 @@ env:
   SBOB_PIN: aed72027d34c8007115599c4aeb3f7778285f7cd
   SBOB_FILE: sbobs/workload/iis-w3wp.yaml
   SBOB_REGISTRY: sbobs/registry.yaml
-  # disposable lab container: pre-2026-12-08 build (unpatched .NET Framework),
-  # digest as recorded in the iis-w3wp workload contract
-  IIS_IMAGE: mcr.microsoft.com/windows/servercore/iis:windowsservercore-ltsc2025
-  IIS_IMAGE_DIGEST: sha256:d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a2b3c4
+  # disposable lab container: pre-2026-12-08 build (unpatched in-box .NET Framework).
+  # Pinned by the last pre-patch dated tag (published 2026-11-10/11, before the
+  # 2026-12-08 CVE-2026-142748 fix; 20261208+ images carry the patched framework).
+  # The pull step resolves the repo digest, records it as a notice, and enforces
+  # IIS_IMAGE_DIGEST when set (filled in after the first green pull).
+  IIS_IMAGE: mcr.microsoft.com/windows/servercore/iis:20261110-windowsservercore-ltsc2025
+  IIS_IMAGE_DIGEST: ""
   IIS_CONTAINER: sbob-iis-lab
   WAZUH_IMAGE: wazuh/wazuh-manager:4.14.6
   WAZUH_CONTAINER: sbob-wazuh-manager-iis-live
@@ -59,14 +62,20 @@ jobs:
       - name: Checkout SBOB-Examples
         uses: actions/checkout@v4
 
-      - name: Pull the digest-pinned pre-patch IIS lab image
+      - name: Pull the pre-patch (2026-11-10) IIS lab image, record + enforce digest
         run: |
-          docker pull "$IIS_IMAGE@$IIS_IMAGE_DIGEST"
-          docker image inspect "$IIS_IMAGE@$IIS_IMAGE_DIGEST" --format '{{.Id}} {{.Created}}'
+          docker pull "$IIS_IMAGE"
+          $dig = (docker image inspect "$IIS_IMAGE" --format '{{index .RepoDigests 0}}') -replace '.*@', ''
+          Write-Host "resolved repo digest: $dig"
+          Write-Host "::notice title=iis-lab-image::resolved $IIS_IMAGE = $dig"
+          if ($env:IIS_IMAGE_DIGEST -and ($env:IIS_IMAGE_DIGEST -ne $dig)) {
+            Write-Host "FAIL: image digest drift: expected $env:IIS_IMAGE_DIGEST, got $dig"; exit 1
+          }
+          docker image inspect "$IIS_IMAGE" --format '{{.Id}} created={{.Created}} osversion={{.OsVersion}}'
 
       - name: Start the disposable IIS lab container
         run: |
-          docker run -d --name "$IIS_CONTAINER" -p 8080:80 "$IIS_IMAGE@$IIS_IMAGE_DIGEST"
+          docker run -d --name "$IIS_CONTAINER" -p 8080:80 "$IIS_IMAGE"
           for ($i = 0; $i -lt 60; $i++) {
             try {
               $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/' -UseBasicParsing -TimeoutSec 5
