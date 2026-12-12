@@ -13,6 +13,11 @@ name: iis-detection
 # (flag-blind EID 11, TDS 8.2) — recorded, not asserted.
 # The LIVE windows-2025 harness (exploit probe + behaviors + Sysmon capture)
 # lands in the next increment; this lane is corpus replay only.
+# Load-gate hardening (M6/lab-validate lessons): --ulimit nofile + SYS_RESOURCE
+# on the manager container, wazuh-ownership of rules/lists/ossec.conf (CDB .cdb
+# auto-compile needs writable list dirs), a silent `analysisd -t` gate BEFORE the
+# restart, an anchored 90s analysisd-running poll AFTER it, and ::error
+# annotations carrying ossec.log error lines (job logs are sign-in gated).
 
 on:
   push:
@@ -85,7 +90,13 @@ jobs:
       - name: Start the disposable Wazuh manager (4.14.6)
         run: |
           docker pull "$WAZUH_IMAGE"
+          # --ulimit nofile=458752:458752 + --cap-add=SYS_RESOURCE (M6/lab-validate
+          # lesson): analysisd setrlimit(RLIMIT_NOFILE, 458752) fails EPERM when the
+          # container inherits a lower hard limit without CAP_SYS_RESOURCE, and the
+          # daemon exits 1 ("Could not set resource limit for file descriptors").
           docker run -d --name "$WAZUH_CONTAINER" \
+            --ulimit nofile=458752:458752 \
+            --cap-add=SYS_RESOURCE \
             -p 1514:1514 -p 1515:1515 -p 55000:55000 \
             "$WAZUH_IMAGE"
           for i in $(seq 1 96); do
@@ -93,7 +104,7 @@ jobs:
             if [ "$code" != "000" ] && [ -n "$code" ]; then echo "manager API up (HTTP $code)"; exit 0; fi
             sleep 5
           done
-          echo "manager API did not come up"
+          echo "FAIL: manager API did not come up"
           docker logs --tail 60 "$WAZUH_CONTAINER" || true
           exit 1
 
@@ -128,6 +139,27 @@ jobs:
           # downstream conditions. Production file is backed up and restored
           # after the replay (lab-validate.yml pattern).
           docker exec "$WAZUH_CONTAINER" sh -c 'f=$(ls /var/ossec/etc/rules/*_iis-w3wp_windows.xml | head -1) && cp "$f" "$f.production" && sed -i "0,/<if_sid>61600<\/if_sid>/s//<decoded_as>json<\/decoded_as>/" "$f" && echo "validation transform applied to $f" && grep -n "decoded_as>json" "$f"'
+          # docker cp leaves files root-owned and sed -i re-roots the transformed
+          # rules file; the CDB lists auto-compile to .cdb at load time and the
+          # loader needs wazuh-owned writable list dirs (lab-validate.yml pattern) —
+          # so chown LAST, after the transform.
+          docker exec "$WAZUH_CONTAINER" sh -c 'chown wazuh:wazuh /var/ossec/etc/ossec.conf && chown -R wazuh:wazuh /var/ossec/etc/rules /var/ossec/etc/decoders /var/ossec/etc/lists && echo "ownership fixed: ossec.conf + rules/decoders/lists -> wazuh:wazuh"'
+
+      - name: Ruleset load gate — analysisd -t must be silent (pre-restart)
+        run: |
+          set -o pipefail
+          # wazuh-analysisd -t is silent when the on-disk ruleset loads clean; ANY
+          # output (duplicate ids, undeclared lists, dropped rules, bad PCRE2...)
+          # is a hard fail, and the text is echoed into a ::error annotation
+          # (job logs are sign-in gated — annotations are the readback channel).
+          out=$(docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-analysisd -t 2>&1 || true)
+          if [ -n "$out" ]; then
+            echo "FAIL: analysisd -t was not silent (ruleset rejected):"
+            printf '%s\n' "$out" | head -30
+            echo "::error title=analysisd-t::ruleset rejected: $(printf '%s' "$out" | head -c 1200 | tr '\n' '~')"
+            exit 1
+          fi
+          echo "analysisd -t clean: no errors, no warnings (windows bundle on disk)"
 
       - name: Restart the manager and wait (bundle must load cleanly)
         run: |
@@ -141,19 +173,33 @@ jobs:
             sleep 5
           done
           if [ "$code" = "000" ] || [ -z "$code" ]; then
+            errs=$(docker exec "$WAZUH_CONTAINER" sh -c 'grep -ihE "error|invalid|cannot|fail" /var/ossec/logs/ossec.log 2>/dev/null | tail -10' 2>/dev/null || true)
             echo "FAIL: manager API did not come back after the bundle install"
-            docker exec "$WAZUH_CONTAINER" sh -c 'tail -30 /var/ossec/logs/ossec.log' || true
+            echo "ossec.log errors: $errs"
+            echo "::error title=ruleset-load::API probe failed (code=$code). ossec.log: $(printf '%s' "$errs" | tr '\n' '~' | head -c 900)"
             exit 1
           fi
-          docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control status 2>/dev/null | tee status.log
-          grep -q "analysisd is running" status.log || {
+          # analysisd may still be finishing its restart when the API answers: poll
+          # the ANCHORED 'is running' line for up to 90s (runtime-detection
+          # restart-race lesson).
+          an_ok=0
+          status_out=""
+          for i in $(seq 1 18); do
+            status_out=$(docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control status 2>&1 || true)
+            printf '%s\n' "$status_out" | tee status.log
+            if printf '%s\n' "$status_out" | grep -qE "^wazuh-analysisd is running"; then an_ok=1; break; fi
+            sleep 5
+          done
+          if [ "$an_ok" -ne 1 ]; then
+            errs=$(docker exec "$WAZUH_CONTAINER" sh -c 'grep -ihE "error|invalid|cannot|fail" /var/ossec/logs/ossec.log 2>/dev/null | tail -10' 2>/dev/null || true)
             echo "FAIL: analysisd is NOT running — the manager rejected the ruleset"
-            docker exec "$WAZUH_CONTAINER" sh -c 'tail -30 /var/ossec/logs/ossec.log' || true
-            docker exec "$WAZUH_CONTAINER" sh -c '/var/ossec/bin/wazuh-analysisd -t' 2>&1 | tail -5 || true
+            echo "wazuh-control status: $status_out"
+            echo "ossec.log errors: $errs"
+            echo "::error title=ruleset-load::analysisd not running. status: $(printf '%s' "$status_out" | tr '\n' '~' | head -c 600). ossec.log: $(printf '%s' "$errs" | tr '\n' '~' | head -c 900)"
             exit 1
-          }
+          fi
           echo "OK: analysisd is running with the windows bundle loaded"
-          docker exec "$WAZUH_CONTAINER" sh -c '/var/ossec/bin/wazuh-analysisd -t' 2>&1 | tail -3 || true
+          echo "::notice title=ruleset-load::windows bundle loads clean on $WAZUH_IMAGE (analysisd -t silent, analysisd running)"
 
       - name: Stage the corpus + replay driver inside the manager
         run: |
@@ -228,7 +274,7 @@ jobs:
             echo "SBoB pin: \`$SBOB_PIN\` ; manager: \`$WAZUH_IMAGE\` ; workload: \`$SBOB_FILE\` (slot 6, band 1006xx, windows target)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Failure diagnostics (step summary)
+      - name: Failure diagnostics (annotations + step summary)
         if: failure()
         run: |
           set +e
@@ -244,3 +290,27 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY" || true
           echo "::error title=fail-lines::$(grep -hE '^FAIL:|^error:' transpile-iis.log corpus-benign-gate.log corpus-drift-gate.log corpus-sustained-gate.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"
+          errs=$(docker exec "$WAZUH_CONTAINER" sh -c 'grep -ihE "error|invalid|cannot|fail" /var/ossec/logs/ossec.log 2>/dev/null | tail -10' 2>/dev/null || true)
+          if [ -n "$errs" ]; then
+            echo "::error title=ossec-log::$(printf '%s' "$errs" | head -c 1100 | tr '\n' '~')"
+          fi
+
+      - name: Upload lane artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iis-detection-evidence
+          if-no-files-found: warn
+          path: |
+            transpile-iis.log
+            rule-ids.txt
+            restart.log
+            status.log
+            corpus-benign-gate.log
+            corpus-drift-gate.log
+            corpus-sustained-gate.log
+            ossec.conf
+            sbob-lists.snippet
+            staging/
+            dist/iis/checksums.txt
+            dist/iis/iis-w3wp.manifest.json
