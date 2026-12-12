@@ -184,15 +184,16 @@ jobs:
           set +e   # a single curl rc must not kill the step under the default -e; we log rc instead
           B0=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
           for i in 1 2; do
-            curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx" > /dev/null 2>> benign.log
+            curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx" >> benign.log 2>&1
             echo "request $i rc=$?" >> benign.log
           done
           # app-pool restart INSIDE the benign window: w3wp start (EID 1) + page recompile
           # (EID 11 under Temporary ASP.NET Files) are declared behavior and must stay silent
-          C:\Windows\System32\inetsrv\iisreset.exe /noforce >> benign.log 2>&1; echo "iisreset rc=$?" >> benign.log
+          # (quote the Windows path: unquoted backslashes are eaten by Git Bash)
+          "C:\\Windows\\System32\\inetsrv\\iisreset.exe" /noforce >> benign.log 2>&1; echo "iisreset rc=$?" >> benign.log
           sleep 3
           for i in 3 4; do
-            curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx" > /dev/null 2>> benign.log
+            curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx" >> benign.log 2>&1
             echo "request $i rc=$?" >> benign.log
           done
           sleep 2
