@@ -1,0 +1,66 @@
+# ---------------------------------------------------------------------------
+# SBOB-EXAMPLES DEMO — scenario F (issue #39, M14) workload profile: a
+# Terraform CLI container (hashicorp/terraform image) running
+# `terraform init/plan/apply` in a workspace — the deployment shape the
+# 2026-12-05 HashiCorp CI breach (HCSEC-2026-64) and the July 2026
+# trojanized terraform-provider-awsbeta campaign (Zscaler ThreatLabz) were
+# aimed at. The entry vector is supply-chain, not a workload flaw: stolen
+# Registry sync tokens / release-signing credentials let a poisoned provider
+# version be pulled by a routine `terraform init`, and the provider plugin
+# then runs with the CLI's privileges. What SBoB sees is the contract below:
+# post-install behavior drift. Provenance (stolen registry token) is
+# `sbobctl verify`'s job, not the diff's (TDS 9.7).
+#
+# Contract decisions (same honesty discipline as scenarios B–E):
+#   - execs: the terraform binary + the declared provider-plugin glob under
+#     the workspace plugin cache. Honest limit, inherited from scenario A
+#     (100211 precedent): code running INSIDE a declared provider process is
+#     not exec drift — the plugin is allowlisted by design. The provider's
+#     observable sins are the opens + egress below, not exec.
+#   - opens: workspace *.tf read, the lock file, the .terraform/ plugin
+#     cache, local state files, resolver read. Credential paths (~/.aws/,
+#     ~/.terraform.d/, /proc/*/environ) are deliberately UNDECLARED: a
+#     stealer reading cloud keys drifts here (and trips the sensitive-file
+#     overlay where mapped).
+#   - egress: registry.terraform.io + the declared release mirror only
+#     (TCP 443). A POST to any other peer — a raw-IP collection server
+#     included — is egress drift; the loopback sink stand-in is never
+#     declared. DNS-blind caveat (TDS 9.3): a C2 hostname resolved via the
+#     declared resolver produces no DNS event SBoB evaluates; the CONNECT
+#     to the resolved peer is what drifts.
+#   - ingress: omitted — a CLI workload accepts no inbound connections.
+# ---------------------------------------------------------------------------
+apiVersion: sbob.k8sstormcenter.io/v1
+kind: SoftwareBillOfBehavior
+metadata:
+  name: terraform-cli
+  namespace: infra-tier
+  annotations:
+    sbob.spec-version: "0.0.4"
+spec:
+  imageID: docker.io/hashicorp/terraform@sha256:e50f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f
+  execs:
+  - path: /usr/local/bin/terraform
+    args: ['/usr/local/bin/terraform', '…']
+  - path: /workspace/.terraform/providers/*
+    args: ['…']
+  opens:
+  - flags: [O_RDONLY]
+    path: /workspace/*.tf
+  - flags: [O_RDONLY]
+    path: /workspace/.terraform.lock.hcl
+  - flags: [O_RDONLY, O_WRONLY, O_CREAT]
+    path: /workspace/.terraform/*
+  - flags: [O_RDONLY, O_WRONLY, O_CREAT]
+    path: /workspace/*.tfstate
+  - flags: [O_RDONLY]
+    path: /etc/resolv.conf
+  egress:
+  - identifier: terraform-registry
+    type: external
+    dnsNames: [registry.terraform.io]
+    ports: [{name: HTTPS-443, protocol: TCP, port: 443}]
+  - identifier: declared-release-mirror
+    type: external
+    dnsNames: [releases.hashicorp.com]
+    ports: [{name: HTTPS-443, protocol: TCP, port: 443}]
