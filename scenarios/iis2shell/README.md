@@ -18,9 +18,10 @@ Safety: TDS §4 hard rules apply unchanged — loopback-only sink, synthetic
 fixtures, zero non-loopback sockets, watermark headers. The exploit is only
 ever replayed against the disposable lab container, never external hosts.
 
-Planned lanes: `iis-detection.yml` (Sysmon corpus + live telemetry through the
-transpiled windows bundle, slot 6 / band 1006xx, SBoB pinned at `e0271464`)
-and `iis-enforce.yml` (AppLocker enforcement in anger).
+Lanes: `iis-detection.yml` (windows-target transpile at SBoB pin `e0271464`,
+Sysmon corpus replay through wazuh-manager 4.14.6 via logtest-win-replay.py;
+live windows-2025 harness in the follow-up increment) and planned `iis-enforce.yml`
+(AppLocker enforcement in anger).
 
 Note: the slot-6 registry entry (`iis-w3wp`) and the workload manifest
 `sbobs/workload/iis-w3wp.yaml` are allocated; the harness + CI lanes

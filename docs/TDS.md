@@ -355,7 +355,8 @@ enforcement (AppLocker) legs against a real compromise.
 - `sbobs/workload/iis-w3wp.yaml`: slot 6 -> rule band 1006xx (registry entry).
 - Sysmon corpus in the `{"win": ...}` event shape (SBoB PR #44 lesson); the
   detection lane replays live-captured Sysmon telemetry through the
-  transpiled windows bundle at the pinned SBoB SHA (`e0271464`).
+  transpiled windows bundle at the pinned SBoB SHA (`aed72027` — PR #55 Windows
+drive-letter path compiler, required for the `C:\` path forms).
 - Enforcement lane: `sbobctl enforce` windows leg (AppLocker policy) blocks
   all four behaviors for real; benign unaffected.
 - Safety boundary unchanged (TDS §4): loopback-only sink, synthetic

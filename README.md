@@ -135,7 +135,7 @@ The layer lanes run in CI on push/PR (watch them under
 | Scenario B: PHP2Shell enforcement | `php-enforce.yml` | all four post-exploit behaviors blocked live under Enforce, benign unaffected — [docs/php2shell/enforce-evidence.md](docs/php2shell/enforce-evidence.md) |
 | Scenario C: Java2Shell detection | `java-detection.yml` | 100311/100321/100331 fire on the harness corpus, sustained children via session replay, benign silent — [docs/java2shell/detection-evidence.md](docs/java2shell/detection-evidence.md) |
 | Scenario D: NGINX2Root detection | `nginx-detection.yml` | worker 100411/100421/100431 + 100401, host module-load 100460 + escape 100511/100521/100501, benign silent — [docs/nginx2root/detection-evidence.md](docs/nginx2root/detection-evidence.md) |
-| Scenario E: NemesIIS detection (planned) | `iis-detection.yml` | slot 6 (1006xx) rules fire on live Sysmon post-exploit telemetry, benign silent — issue #35 |
+| Scenario E: NemesIIS detection | `iis-detection.yml` | slot 6 (1006xx) windows-target rules fire on the Sysmon corpus (live harness next) — [docs/iis2shell/detection-evidence.md](docs/iis2shell/detection-evidence.md), issue #35 |
 | Scenario E: NemesIIS enforcement (planned) | `iis-enforce.yml` | AppLocker blocks all four behaviors live, benign unaffected — issue #35 |
 | Scenario F: provider detection (planned) | `terraform-detection.yml` | slot 7 (1007xx) rules fire on live harness telemetry, benign silent — issue #39 |
 | Scenario F: provider enforcement (planned) | `terraform-enforce.yml` | exfil POST fails closed live, benign unaffected — issue #39 |

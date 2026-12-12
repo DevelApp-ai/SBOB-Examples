@@ -1,0 +1,338 @@
+name: iis-detection
+
+# Scenario E (NemesIIS, CVE-2026-142748) M13 detection lane, corpus increment (issue #35):
+# transpile the iis-w3wp contract (slot 6, band 1006xx) for the WINDOWS target
+# from the SHA-pinned SBoB toolchain and replay the synthetic Sysmon corpus through
+# a disposable wazuh-manager 4.14.6 using the proven windows replay path
+# (scripts/logtest-win-replay.py, log_format=json, ROOT-ANCHOR VALIDATION
+# TRANSFORM on the installed rules file — same as SBoB lab-validate windows
+# target). Expected (slot 6): benign silent; drift fires 100616 (exec image),
+# 100606 (args), 100626 (file create), 100636 (egress), 100607 (dns); the
+# sustained children 100617/100627/100637 fire on 8 drift passes in ONE
+# logtest session. The webshell-drop event is expected-silent on Windows
+# (flag-blind EID 11, TDS 8.2) — recorded, not asserted.
+# The LIVE windows-2025 harness (exploit probe + behaviors + Sysmon capture)
+# lands in the next increment; this lane is corpus replay only.
+# Load-gate hardening (M6/lab-validate lessons): --ulimit nofile + SYS_RESOURCE
+# on the manager container, wazuh-ownership of rules/lists/ossec.conf (CDB .cdb
+# auto-compile needs writable list dirs), a silent `analysisd -t` gate BEFORE the
+# restart, an anchored 90s analysisd-running poll AFTER it, and ::error
+# annotations carrying ossec.log error lines (job logs are sign-in gated).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "scenarios/iis2shell/**"
+      - "sbobs/workload/iis-w3wp.yaml"
+      - "sbobs/registry.yaml"
+      - ".github/workflows/iis-detection.yml"
+      - "docs/iis2shell/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SBOB_REPO: DevelApp-ai/Software-Bill-of-Behavior
+  # aed72027 = SBoB PR #55 (Windows drive-letter path compiler for C:\ paths in
+  #   execs[]/opens[]) — required for the iis-w3wp Windows-form declarations.
+  #   Supersedes e0271464 for the WINDOWS target only; linux lanes keep the old pin.
+  SBOB_PIN: aed72027d34c8007115599c4aeb3f7778285f7cd
+  SBOB_FILE: sbobs/workload/iis-w3wp.yaml
+  SBOB_REGISTRY: sbobs/registry.yaml
+  WAZUH_IMAGE: wazuh/wazuh-manager:4.14.6
+  WAZUH_CONTAINER: sbob-wazuh-manager-iis
+  WAZUH_API: https://localhost:55000
+  WAZUH_API_USER: wazuh
+  WAZUH_API_PASS: wazuh
+
+jobs:
+  iis-detection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout SBOB-Examples
+        uses: actions/checkout@v4
+
+      - name: Checkout the SHA-pinned SBoB toolchain
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SBOB_REPO }}
+          ref: ${{ env.SBOB_PIN }}
+          path: sbob-repo
+
+      - name: Node 22 (native type stripping, zero npm install)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Transpile the iis-w3wp bundle (WINDOWS target, SHA-pinned SBoB)
+        run: |
+          set -o pipefail
+          cd sbob-repo
+          node src/cli.ts transpile --sbob "$GITHUB_WORKSPACE/$SBOB_FILE" \
+            --out "$GITHUB_WORKSPACE/dist/iis" \
+            --target windows \
+            --registry "$GITHUB_WORKSPACE/$SBOB_REGISTRY" --skip-signature-verify \
+            2>&1 | tee transpile-iis.log
+          cd "$GITHUB_WORKSPACE"
+          find dist/iis -type f | sort
+          RULES=dist/iis/wazuh/rules/sbob/100600_iis-w3wp_windows.xml
+          test -f "$RULES" || { echo "FAIL: windows rules file missing"; exit 1; }
+          echo "--- rule ids ---"
+          grep -o 'id="[0-9]*"' "$RULES" | sort -u | tee rule-ids.txt
+          for id in 100616 100606 100626 100636 100607 100617 100627 100637; do
+            grep -q "id=\"$id\"" "$RULES" || { echo "FAIL: expected rule $id missing from bundle"; exit 1; }
+          done
+
+      - name: Start the disposable Wazuh manager (4.14.6)
+        run: |
+          docker pull "$WAZUH_IMAGE"
+          # --ulimit nofile=458752:458752 + --cap-add=SYS_RESOURCE (M6/lab-validate
+          # lesson): analysisd setrlimit(RLIMIT_NOFILE, 458752) fails EPERM when the
+          # container inherits a lower hard limit without CAP_SYS_RESOURCE, and the
+          # daemon exits 1 ("Could not set resource limit for file descriptors").
+          # Some runner nodes refuse the high --ulimit at container start (docker
+          # run exit 125), so fall back to --cap-add only (root can then raise the
+          # limit itself), then to a plain start.
+          started=0
+          for attempt in with-ulimit cap-only plain; do
+            docker rm -f "$WAZUH_CONTAINER" 2>/dev/null || true
+            case "$attempt" in
+              with-ulimit) FLAGS="--ulimit nofile=458752:458752 --cap-add=SYS_RESOURCE" ;;
+              cap-only)    FLAGS="--cap-add=SYS_RESOURCE" ;;
+              plain)       FLAGS="" ;;
+            esac
+            echo "docker run attempt: $attempt"
+            if docker run -d --name "$WAZUH_CONTAINER" $FLAGS \
+                -p 1514:1514 -p 1515:1515 -p 55000:55000 "$WAZUH_IMAGE"; then
+              echo "manager container started (attempt: $attempt)"
+              started=1
+              break
+            fi
+            echo "attempt $attempt failed (rc=$?)"
+          done
+          if [ "$started" -ne 1 ]; then
+            echo "FAIL: could not start the manager container on any attempt"
+            echo "host hard nofile: $(ulimit -Hn)"
+            docker info 2>&1 | grep -iE "nofile|cgroup" || true
+            docker ps -a 2>&1 || true
+            exit 1
+          fi
+          for i in $(seq 1 96); do
+            code=$(curl -sk -o /dev/null -w '%{http_code}' "$WAZUH_API" || true)
+            if [ "$code" != "000" ] && [ -n "$code" ]; then echo "manager API up (HTTP $code)"; exit 0; fi
+            sleep 5
+          done
+          echo "FAIL: manager API did not come up"
+          docker logs --tail 60 "$WAZUH_CONTAINER" || true
+          exit 1
+
+      - name: Install the bundle + declare CDB lists + windows validation transform
+        run: |
+          set -o pipefail
+          sh sbob-repo/scripts/sync-manager.sh dist/iis --root staging
+          find staging -type f | sort
+          if [ -d staging/rules ]; then docker cp staging/rules/. "$WAZUH_CONTAINER:/var/ossec/etc/rules/"; fi
+          if [ -d staging/decoders ]; then docker cp staging/decoders/. "$WAZUH_CONTAINER:/var/ossec/etc/decoders/"; fi
+          if [ -d staging/lists ]; then docker cp staging/lists/. "$WAZUH_CONTAINER:/var/ossec/etc/lists/"; fi
+          docker cp "$WAZUH_CONTAINER:/var/ossec/etc/ossec.conf" ossec.conf
+          : > sbob-lists.snippet
+          if [ -d staging/lists/sbob ]; then
+            (cd staging/lists && find sbob -type f | sort) | while read -r rel; do
+              printf '    <list>etc/lists/%s</list>\n' "$rel"
+            done >> sbob-lists.snippet
+          fi
+          if [ -s sbob-lists.snippet ]; then
+            awk '
+              BEGIN { while ((getline l < "sbob-lists.snippet") > 0) ins = ins l ORS }
+              !done && /<\/ruleset>/ { printf "%s", ins; done = 1 }
+              { print }
+            ' ossec.conf > ossec.conf.new
+            mv ossec.conf.new ossec.conf
+            echo "declared lists:" && grep "<list>etc/lists/sbob" ossec.conf
+          fi
+          docker cp ossec.conf "$WAZUH_CONTAINER:/var/ossec/etc/ossec.conf"
+          # ROOT-ANCHOR VALIDATION TRANSFORM (windows target only): swap the ONE
+          # <if_sid>61600</if_sid> anchor in the installed sbob windows rules file
+          # to <decoded_as>json</decoded_as> so the json replay reaches the same
+          # downstream conditions. Production file is backed up and restored
+          # after the replay (lab-validate.yml pattern).
+          docker exec "$WAZUH_CONTAINER" sh -c 'f=$(ls /var/ossec/etc/rules/*_iis-w3wp_windows.xml | head -1) && cp "$f" "$f.production" && sed -i "0,/<if_sid>61600<\/if_sid>/s//<decoded_as>json<\/decoded_as>/" "$f" && echo "validation transform applied to $f" && grep -n "decoded_as>json" "$f"'
+          # docker cp leaves files root-owned and sed -i re-roots the transformed
+          # rules file; the CDB lists auto-compile to .cdb at load time and the
+          # loader needs wazuh-owned writable list dirs (lab-validate.yml pattern) —
+          # so chown LAST, after the transform.
+          docker exec "$WAZUH_CONTAINER" sh -c 'chown wazuh:wazuh /var/ossec/etc/ossec.conf && chown -R wazuh:wazuh /var/ossec/etc/rules /var/ossec/etc/decoders /var/ossec/etc/lists && echo "ownership fixed: ossec.conf + rules/decoders/lists -> wazuh:wazuh"'
+
+      - name: Ruleset load gate — analysisd -t must be silent (pre-restart)
+        run: |
+          set -o pipefail
+          # wazuh-analysisd -t is silent when the on-disk ruleset loads clean; ANY
+          # output (duplicate ids, undeclared lists, dropped rules, bad PCRE2...)
+          # is a hard fail, and the text is echoed into a ::error annotation
+          # (job logs are sign-in gated — annotations are the readback channel).
+          out=$(docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-analysisd -t 2>&1 || true)
+          if [ -n "$out" ]; then
+            echo "FAIL: analysisd -t was not silent (ruleset rejected):"
+            printf '%s\n' "$out" | head -30
+            echo "::error title=analysisd-t::ruleset rejected: $(printf '%s' "$out" | head -c 1200 | tr '\n' '~')"
+            exit 1
+          fi
+          echo "analysisd -t clean: no errors, no warnings (windows bundle on disk)"
+
+      - name: Restart the manager and wait (bundle must load cleanly)
+        run: |
+          set -o pipefail
+          docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control restart 2>&1 | tee restart.log \
+            || echo "wazuh-control restart rc=$? (probe below is the gate)"
+          code=000
+          for i in $(seq 1 60); do
+            code=$(curl -sk -o /dev/null -w '%{http_code}' "$WAZUH_API" || true)
+            if [ "$code" != "000" ] && [ -n "$code" ]; then echo "manager API up after restart (HTTP $code)"; break; fi
+            sleep 5
+          done
+          if [ "$code" = "000" ] || [ -z "$code" ]; then
+            errs=$(docker exec "$WAZUH_CONTAINER" sh -c 'grep -ihE "error|invalid|cannot|fail" /var/ossec/logs/ossec.log 2>/dev/null | tail -10' 2>/dev/null || true)
+            echo "FAIL: manager API did not come back after the bundle install"
+            echo "ossec.log errors: $errs"
+            echo "::error title=ruleset-load::API probe failed (code=$code). ossec.log: $(printf '%s' "$errs" | tr '\n' '~' | head -c 900)"
+            exit 1
+          fi
+          # analysisd may still be finishing its restart when the API answers: poll
+          # the ANCHORED 'is running' line for up to 90s (runtime-detection
+          # restart-race lesson).
+          an_ok=0
+          status_out=""
+          for i in $(seq 1 18); do
+            status_out=$(docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control status 2>&1 || true)
+            printf '%s\n' "$status_out" | tee status.log
+            if printf '%s\n' "$status_out" | grep -qE "^wazuh-analysisd is running"; then an_ok=1; break; fi
+            sleep 5
+          done
+          if [ "$an_ok" -ne 1 ]; then
+            errs=$(docker exec "$WAZUH_CONTAINER" sh -c 'grep -ihE "error|invalid|cannot|fail" /var/ossec/logs/ossec.log 2>/dev/null | tail -10' 2>/dev/null || true)
+            echo "FAIL: analysisd is NOT running — the manager rejected the ruleset"
+            echo "wazuh-control status: $status_out"
+            echo "ossec.log errors: $errs"
+            echo "::error title=ruleset-load::analysisd not running. status: $(printf '%s' "$status_out" | tr '\n' '~' | head -c 600). ossec.log: $(printf '%s' "$errs" | tr '\n' '~' | head -c 900)"
+            exit 1
+          fi
+          echo "OK: analysisd is running with the windows bundle loaded"
+          echo "::notice title=ruleset-load::windows bundle loads clean on $WAZUH_IMAGE (analysisd -t silent, analysisd running)"
+
+      - name: Stage the corpus + replay driver inside the manager
+        run: |
+          docker cp sbob-repo/scripts/logtest-win-replay.py "$WAZUH_CONTAINER:/tmp/logtest-win-replay.py"
+          docker cp scenarios/iis2shell/telemetry/iis-benign.win.jsonl "$WAZUH_CONTAINER:/tmp/iis-benign.win.jsonl"
+          docker cp scenarios/iis2shell/telemetry/iis-drift.win.jsonl "$WAZUH_CONTAINER:/tmp/iis-drift.win.jsonl"
+          for i in $(seq 1 8); do cat scenarios/iis2shell/telemetry/iis-drift.win.jsonl; done > sustained.win.jsonl
+          docker cp sustained.win.jsonl "$WAZUH_CONTAINER:/tmp/iis-sustained.win.jsonl"
+
+      - name: "Corpus gate — benign silent (no drift rule ids)"
+        run: |
+          set -o pipefail
+          docker exec "$WAZUH_CONTAINER" python3 /tmp/logtest-win-replay.py /tmp/iis-benign.win.jsonl sbob-iis-replay json 2>&1 | tee corpus-benign-gate.log
+          if grep -qE 'id=(100606|100616|100626|100636|100607|100617|100627|100637)' corpus-benign-gate.log; then
+            echo "FAIL: drift rule fired on the BENIGN corpus"
+            grep -E 'id=(100606|100616|100626|100636|100607)' corpus-benign-gate.log
+            exit 1
+          fi
+          echo "OK: benign corpus silent (only base/decoder lines)"
+          echo "::notice title=iis-benign-verdict::benign corpus: zero drift alerts"
+
+      - name: "Corpus gate — drift fires every mapped rule"
+        run: |
+          set -o pipefail
+          docker exec "$WAZUH_CONTAINER" python3 /tmp/logtest-win-replay.py /tmp/iis-drift.win.jsonl sbob-iis-replay json 2>&1 | tee corpus-drift-gate.log
+          rc=0
+          for id in 100616 100606 100626 100636 100607; do
+            if grep -q "id=$id" corpus-drift-gate.log; then
+              echo "OK: $id fired on drift corpus"
+              echo "::notice title=iis-drift-verdict::$id fired"
+            else
+              echo "FAIL: expected $id did not fire on drift corpus"; rc=1
+            fi
+          done
+          echo "--- fired ids on drift corpus ---"; grep -oE 'id=[0-9]+' corpus-drift-gate.log | sort | uniq -c
+          exit $rc
+
+      - name: "Sustained gate — 8 drift passes in ONE session fire the frequency children"
+        run: |
+          set -o pipefail
+          docker exec "$WAZUH_CONTAINER" python3 /tmp/logtest-win-replay.py /tmp/iis-sustained.win.jsonl sbob-iis-replay json 2>&1 | tee corpus-sustained-gate.log
+          rc=0
+          for id in 100617 100627 100637; do
+            if grep -q "id=$id" corpus-sustained-gate.log; then
+              echo "OK: sustained $id fired"
+              echo "::notice title=iis-sustained-verdict::$id fired (8-in-120s)"
+            else
+              echo "FAIL: expected sustained $id did not fire"; rc=1
+            fi
+          done
+          echo "--- sustained fired ids ---"; grep -oE 'id=[0-9]+' corpus-sustained-gate.log | sort | uniq -c
+          exit $rc
+
+      - name: Restore the production windows rules file (undo the validation transform)
+        if: always()
+        run: |
+          docker exec "$WAZUH_CONTAINER" sh -c 'n=0; for f in /var/ossec/etc/rules/*.production; do [ -f "$f" ] || continue; mv "$f" "${f%.production}"; n=$((n+1)); done; echo "restored $n production file(s)"' || true
+
+      - name: Verdict summary
+        if: always()
+        run: |
+          {
+            echo "## iis-detection verdict (scenario E M13, corpus increment)"
+            echo "| gate | verdict |"
+            echo "|---|---|---|"
+            for f in transpile-iis.log corpus-benign-gate.log corpus-drift-gate.log corpus-sustained-gate.log; do
+              if [ ! -f "$f" ]; then v="(not reached)";
+              elif grep -qE "^FAIL:|^error:" "$f"; then v="**FAIL** (see $f)";
+              else v="PASS (see $f)"; fi
+              echo "| $f | $v |"
+            done
+            echo "SBoB pin: \`$SBOB_PIN\` ; manager: \`$WAZUH_IMAGE\` ; workload: \`$SBOB_FILE\` (slot 6, band 1006xx, windows target)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Failure diagnostics (annotations + step summary)
+        if: failure()
+        run: |
+          set +e
+          {
+            echo "## iis-detection diagnostics"
+            echo '```'
+            docker ps -a 2>&1 | sed -n 1,20p || true
+            docker exec "$WAZUH_CONTAINER" sh -c 'tail -40 /var/ossec/logs/ossec.log' 2>&1 || true
+            docker exec "$WAZUH_CONTAINER" sh -c '/var/ossec/bin/wazuh-analysisd -t' 2>&1 | tail -10 || true
+            for f in transpile-iis.log restart.log status.log corpus-benign-gate.log corpus-drift-gate.log corpus-sustained-gate.log; do
+              if [ -f "$f" ]; then echo "### $f (tail 40)"; tail -40 "$f"; fi
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" || true
+          echo "::error title=fail-lines::$(grep -hE '^FAIL:|^error:' transpile-iis.log corpus-benign-gate.log corpus-drift-gate.log corpus-sustained-gate.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"
+          errs=$(docker exec "$WAZUH_CONTAINER" sh -c 'grep -ihE "error|invalid|cannot|fail" /var/ossec/logs/ossec.log 2>/dev/null | tail -10' 2>/dev/null || true)
+          if [ -n "$errs" ]; then
+            echo "::error title=ossec-log::$(printf '%s' "$errs" | head -c 1100 | tr '\n' '~')"
+          fi
+
+      - name: Upload lane artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iis-detection-evidence
+          if-no-files-found: warn
+          path: |
+            transpile-iis.log
+            rule-ids.txt
+            restart.log
+            status.log
+            corpus-benign-gate.log
+            corpus-drift-gate.log
+            corpus-sustained-gate.log
+            ossec.conf
+            sbob-lists.snippet
+            staging/
+            dist/iis/checksums.txt
+            dist/iis/iis-w3wp.manifest.json
