@@ -184,16 +184,16 @@ jobs:
           set +e   # a single curl rc must not kill the step under the default -e; we log rc instead
           B0=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
           for i in 1 2; do
-            curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx" >> benign.log 2>&1
+            curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx?i=$i" >> benign.log 2>&1
             echo "request $i rc=$?" >> benign.log
           done
           # app-pool restart INSIDE the benign window: w3wp start (EID 1) + page recompile
           # (EID 11 under Temporary ASP.NET Files) are declared behavior and must stay silent
-          # (quote the Windows path: unquoted backslashes are eaten by Git Bash)
-          "C:\\Windows\\System32\\inetsrv\\iisreset.exe" /noforce >> benign.log 2>&1; echo "iisreset rc=$?" >> benign.log
+          # (forward slashes: Git Bash eats unquoted backslashes and MSYS mangles quoted ones)
+          "C:/Windows/System32/inetsrv/iisreset.exe" /noforce >> benign.log 2>&1; echo "iisreset rc=$?" >> benign.log
           sleep 3
           for i in 3 4; do
-            curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx" >> benign.log 2>&1
+            curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx?i=$i" >> benign.log 2>&1
             echo "request $i rc=$?" >> benign.log
           done
           sleep 2
@@ -231,13 +231,14 @@ jobs:
         run: |
           echo "START export" >> steps-ran.log
           set +e
-          wevtutil qe Microsoft-Windows-Sysmon/Operational /f:json /c:100000 /rd:true > sysmon-dump.json 2> wevtutil.err
+          # NOTE: wevtutil qe supports only /f:XML or /f:text — /f:json is rejected (rc 87)
+          wevtutil qe Microsoft-Windows-Sysmon/Operational /f:XML /c:100000 /rd:true > sysmon-dump.xml 2> wevtutil.err
           echo "wevtutil rc=$?" >> export.log
-          wc -c sysmon-dump.json >> export.log 2>&1
+          wc -c sysmon-dump.xml >> export.log 2>&1
           head -c 300 wevtutil.err >> export.log 2>&1
           mkdir -p telemetry-run
           "$PY" scenarios/iis2shell/harness/export-sysmon.py \
-            --outdir telemetry-run --raw-json sysmon-dump.json --scope-image w3wp.exe \
+            --outdir telemetry-run --raw-file sysmon-dump.xml --scope-image w3wp.exe \
             --benign-start "$B0" --benign-end "$B1" \
             --drift-start "$D0" --drift-end "$D1" >> export.log 2>&1
           echo "export rc=$?" >> export.log
@@ -316,7 +317,7 @@ jobs:
             wevtutil.err
             export.log
             capture-gate.log
-            sysmon-dump.json
+            sysmon-dump.xml
             telemetry-run/benign.win.jsonl
             telemetry-run/drift.win.jsonl
             telemetry-run/all.win.jsonl

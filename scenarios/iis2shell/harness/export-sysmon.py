@@ -4,11 +4,12 @@ capture into benign / drift windows by wall-clock time.
 
 Usage:
   export-sysmon.py --outdir telemetry-run --benign-start "<t0>" --benign-end "<t1>" \
-      --drift-start "<t2>" --drift-end "<t3>" [--raw-json sysmon-dump.json] \
+      --drift-start "<t2>" --drift-end "<t3>" [--raw-file sysmon-dump.xml] \
       [--scope-image w3wp.exe]
 
-Reads `wevtutil qe Microsoft-Windows-Sysmon/Operational /f:json /c:100000` (or the
---raw-json file) and emits:
+Input is `wevtutil qe Microsoft-Windows-Sysmon/Operational /f:XML /c:100000 /rd:true`
+(wevtutil qe supports only XML/text formats — NOT /f:json) or the --raw-file copy.
+Emits:
   <outdir>/benign.win.jsonl   events with EID in {1,3,10,11,22} in [benign-start, benign-end]
   <outdir>/drift.win.jsonl    same filter in [drift-start, drift-end]
   <outdir>/all.win.jsonl      everything captured (provenance)
@@ -30,20 +31,21 @@ import json
 import os
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 EIDS = {"1", "3", "10", "11", "22"}
 
 
 def parse_ts(s: str) -> datetime:
-    # wevtutil emits e.g. 2026-12-09T10:15:30.1234567+01:00 (7 fractional digits)
+    # wevtutil emits e.g. 2026-12-09T10:15:30.1234567Z (7 fractional digits, UTC)
     s = s.strip()
     if "." in s:
         head, rest = s.split(".", 1)
         frac = ""
         tz = ""
         for i, ch in enumerate(rest):
-            if ch in "+-Z" and i > 0 and rest[i - 1].isdigit() is False or (ch in "+-" and "T" not in rest[:i] and any(c.isdigit() for c in rest[:i])):
+            if ch in "+-Z" and i > 0 and not rest[i - 1].isdigit():
                 tz = rest[i:]
                 frac = rest[:i]
                 break
@@ -57,6 +59,46 @@ def parse_ts(s: str) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt
+
+
+def local(tag: str) -> str:
+    return tag.split("}", 1)[-1]
+
+
+def parse_wevtutil_xml(raw: str) -> list[dict]:
+    """Convert wevtutil /f:XML output into the rec dicts to_wazuh_event expects."""
+    raw = raw.lstrip("\ufeff").strip()
+    root = ET.fromstring(raw)
+    events = []
+    for ev in root.iter():
+        if local(ev.tag) != "Event":
+            continue
+        rec = {"System": {}, "EventData": {}}
+        for child in ev:
+            ln = local(child.tag)
+            if ln == "System":
+                for sc in child:
+                    sln = local(sc.tag)
+                    if sln == "Provider":
+                        rec["System"]["Provider"] = {"@Name": sc.get("Name", ""), "Guid": sc.get("Guid", "")}
+                    elif sln == "EventID":
+                        rec["System"]["EventID"] = (sc.text or "").strip()
+                    elif sln == "TimeCreated":
+                        rec["System"]["TimeCreated"] = {"@SystemTime": sc.get("SystemTime", "")}
+                    elif sln == "Security":
+                        rec["System"]["Security"] = {"@UserID": sc.get("UserID", "")}
+                    elif sln == "Execution":
+                        rec["System"]["Execution"] = {"@ProcessID": sc.get("ProcessID", ""), "@ThreadID": sc.get("ThreadID", "")}
+                    else:
+                        rec["System"][sln] = (sc.text or "").strip()
+            elif ln == "EventData":
+                data = []
+                for d in child:
+                    if local(d.tag) == "Data":
+                        data.append({"@Name": d.get("Name", ""), "#text": d.text or ""})
+                rec["EventData"] = {"Data": data}
+        events.append(rec)
+    return events
 
 
 def to_wazuh_event(rec: dict) -> dict | None:
@@ -103,27 +145,30 @@ def main() -> int:
     ap.add_argument("--benign-end", required=True)
     ap.add_argument("--drift-start", required=True)
     ap.add_argument("--drift-end", required=True)
-    ap.add_argument("--raw-json", default="")
+    ap.add_argument("--raw-file", default="", help="wevtutil /f:XML output (default: query wevtutil directly)")
     ap.add_argument("--scope-image", default="", help="keep only this process's subtree (e.g. w3wp.exe)")
     args = ap.parse_args()
 
-    if args.raw_json:
-        raw = open(args.raw_json, encoding="utf-8").read()
+    if args.raw_file:
+        raw = open(args.raw_file, encoding="utf-8-sig").read()
     else:
         out = subprocess.run(
-            ["wevtutil", "qe", "Microsoft-Windows-Sysmon/Operational", "/f:json", "/c:100000", "/rd:true"],
+            ["wevtutil", "qe", "Microsoft-Windows-Sysmon/Operational", "/f:XML", "/c:100000", "/rd:true"],
             capture_output=True, text=True)
         if out.returncode != 0:
             print(f"FAIL: wevtutil export rc={out.returncode}: {out.stderr[:400]}", file=sys.stderr)
             return 1
         raw = out.stdout
-    try:
-        events = json.loads(raw)
-    except json.JSONDecodeError:
-        # wevtutil may emit a JSON array or one object per line; try line-wise
-        events = [json.loads(l) for l in raw.splitlines() if l.strip().startswith("{")]
-    if isinstance(events, dict):
-        events = [events]
+
+    if raw.lstrip("\ufeff").strip().startswith("<"):
+        events = parse_wevtutil_xml(raw)
+    else:
+        try:
+            events = json.loads(raw)
+        except json.JSONDecodeError:
+            events = [json.loads(l) for l in raw.splitlines() if l.strip().startswith("{")]
+        if isinstance(events, dict):
+            events = [events]
 
     scope = args.scope_image.strip().lower()
     child_guids: set[str] = set()

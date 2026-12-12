@@ -2,9 +2,9 @@
 <%-- Post-exploit behavior driver (scenario E, issue #35). Requesting this page makes the
      w3wp worker process attempt the declared-vs-drift behaviors the detection lane must
      catch and the enforce lane must block. Loopback lab only. Each leg is Try/Catch-wrapped
-     via a single-line lambda so the page always reports per-leg status (in the ENFORCE lane
-     AppLocker blocks the exec legs and the page reports BLOCKED; in the DETECTION lane
-     they run and Sysmon captures them). Watermark header below. --%>
+     so the page always reports per-leg status (in the ENFORCE lane AppLocker blocks the
+     exec legs and the page reports BLOCKED; in the DETECTION lane they run and Sysmon
+     captures them). Watermark header below. --%>
 <%-- SBoB-Examples NemesIIS behaviors page - synthetic lab, no real malicious capability --%>
 <script runat="server">
     Function TryLeg(name As String, act As Action) As String
@@ -27,8 +27,17 @@
         '    policy) — honest residual in both lanes; exec drift catches it one step later
         results.Add(TryLeg("wwwroot-write", Sub() System.IO.File.WriteAllText("C:\\inetpub\\wwwroot\\shell.aspx", "<%@ Page Language=\\\"VB\\\" %>")))
         ' 4) egress drift: loopback-only connect attempt, no listener (detection: 100636;
-        '    enforce lane blocks it at the firewall)
-        results.Add(TryLeg("egress", Sub() New System.Net.Sockets.TcpClient().Connect("127.0.0.1", 4445)))
+        '    enforce lane blocks it at the firewall). Multi-statement leg, kept out of the
+        '    lambda because VB rejects `New X().Method()` as a single-line expression.
+        Dim egressResult As String = "egress=OK"
+        Try
+            Using c As New System.Net.Sockets.TcpClient()
+                c.Connect("127.0.0.1", 4445)
+            End Using
+        Catch ex As Exception
+            egressResult = "egress=BLOCKED:" & ex.GetType().Name
+        End Try
+        results.Add(egressResult)
         Response.Write("behaviors-done " & String.Join(" ", results.ToArray()))
     End Sub
 </script>

@@ -5,17 +5,25 @@ Asserts, over every event in each given corpus/capture file:
   1. shape: {"win":{"system":{...,"eventID":...},"eventdata":{...}}} JSONL lines
   2. safety boundary: zero non-loopback / non-declared peers — every EID 3
      destinationIp must be 127.0.0.1 (loopback stand-in) or the declared
-     internal backend 10.96.100.50; every EID 22 queryResult address likewise
+     internal backend 10.96.100.50; every EID 22 queryResults address token
+     likewise (a token counts as an address only if it is a real IPv4 literal
+     or contains ':' — DNS names like c2.stand-in.invalid are NOT addresses)
   3. declared drift only where expected (informational print, not a gate)
 
 Prints PASS/FAIL lines; exit 1 on any FAIL (the lane greps '^FAIL:').
 """
 import json
+import re
 import sys
 
 DECLARED_EGRESS = {"10.96.100.50"}  # sbobs/workload/iis-w3wp.yaml egress[0]
 LOOPBACK = {"127.0.0.1", "::1", "0:0:0:0:0:0:0:1"}
 ALLOWED_EGRESS = DECLARED_EGRESS | LOOPBACK
+IPV4 = re.compile(r"^(\d{1,3}\.){3}\d{1,3}$")
+
+
+def is_address(tok: str) -> bool:
+    return bool(IPV4.match(tok)) or (":" in tok)
 
 
 def check_file(path: str) -> int:
@@ -45,10 +53,9 @@ def check_file(path: str) -> int:
                 for tok in (ed.get("queryResults") or "").replace(";", " ").split():
                     if tok.startswith("::ffff:"):
                         tok = tok[len("::ffff:"):]
-                    if tok.count(".") == 3 or ":" in tok:
-                        if tok not in ALLOWED_EGRESS:
-                            print(f"FAIL: {path}:{i}: non-loopback DNS answer {tok} for {ed.get('queryName')}")
-                            rc = 1
+                    if is_address(tok) and tok not in ALLOWED_EGRESS:
+                        print(f"FAIL: {path}:{i}: non-loopback DNS answer {tok} for {ed.get('queryName')}")
+                        rc = 1
     print(f"PASS: {path}: {n} events shape-checked, egress safety clean" if rc == 0 else f"FAIL: {path} see above")
     return rc
 
