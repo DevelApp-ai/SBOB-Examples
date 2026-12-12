@@ -1,35 +1,41 @@
 <%@ Page Language="VB" %>
 <%-- Post-exploit behavior driver (scenario E, issue #35). Requesting this page makes the
-     w3wp worker process perform the declared-vs-drift behaviors the detection lane
-     must catch. Loopback lab only: cmd.exe writes a marker under Temp, a webshell-shaped
-     write under wwwroot (expected-silent per TDS 8.2), a declared-image child with
-     UNDECLARED arguments (args drift), a loopback-only TCP attempt to 127.0.0.1:4445
-     (no listener; Sysmon EID 3 logs the attempt). Watermark header below. --%>
+     w3wp worker process attempt the declared-vs-drift behaviors the detection lane must
+     catch and the enforce lane must block. Loopback lab only. Each leg is Try/Catch-wrapped
+     so the page always reports per-leg status (in the ENFORCE lane AppLocker blocks the
+     exec legs and the page reports BLOCKED; in the DETECTION lane they run and Sysmon
+     captures them). Watermark header below. --%>
 <%-- SBoB-Examples NemesIIS behaviors page - synthetic lab, no real malicious capability --%>
 <script runat="server">
-    Sub Page_Load()
-        ' 1) exec image drift: undeclared child process image (caught by 100616)
-        System.Diagnostics.Process.Start("cmd.exe", "/c whoami > C:\\Windows\\Temp\\pwned.txt")
-        ' 2) exec args drift: DECLARED image w3wp.exe spawned with UNDECLARED arguments
-        '    (caught by 100606 - the image is declared, the args are not)
+    Function TryLeg(name As String, act As Action) As String
         Try
-            System.Diagnostics.Process.Start("C:\\Windows\\System32\\inetsrv\\w3wp.exe", "-drift-args-probe")
-        Catch
+            act()
+            Return name & "=OK"
+        Catch ex As Exception
+            Return name & "=BLOCKED:" & ex.GetType().Name
         End Try
-        ' 3) opens drift: staging write outside wwwroot (caught by 100626)
-        '    (the whoami redirect above already produced it; kept explicit for clarity)
-        ' 4) webshell-shaped write under declared wwwroot: EXPECTED SILENT on the windows path
-        '    rule (Sysmon EID 11 is flag-blind per TDS 8.2); exec drift catches it one step later
-        System.IO.File.WriteAllText("C:\\inetpub\\wwwroot\\shell.aspx", "<%@ Page Language=\\\"VB\\\" %>")
-        ' 5) egress drift: loopback-only connect attempt, no listener (caught by 100636)
-        Try
+    End Function
+
+    Sub Page_Load()
+        Dim results As New System.Collections.Generic.List(Of String)
+        ' 1) exec image drift: undeclared child process image (detection: 100616)
+        results.Add(TryLeg("exec-image", Sub()
+            System.Diagnostics.Process.Start("cmd.exe", "/c whoami > C:\\Windows\\Temp\\pwned.txt")))
+        ' 2) exec args drift: DECLARED image w3wp.exe with UNDECLARED arguments (detection: 100606)
+        results.Add(TryLeg("exec-args", Sub()
+            System.Diagnostics.Process.Start("C:\\Windows\\System32\\inetsrv\\w3wp.exe", "-drift-args-probe")))
+        ' 3) webshell-shaped write under declared wwwroot: EXPECTED SILENT on the windows path
+        '    rule (Sysmon EID 11 flag-blind, TDS 8.2) and NOT blocked by AppLocker (exec-only
+        '    policy) — honest residual in both lanes; exec drift catches it one step later
+        results.Add(TryLeg("wwwroot-write", Sub()
+            System.IO.File.WriteAllText("C:\\inetpub\\wwwroot\\shell.aspx", "<%@ Page Language=\\\"VB\\\" %>")))
+        ' 4) egress drift: loopback-only connect attempt, no listener (detection: 100636;
+        '    enforce lane blocks it at the firewall)
+        results.Add(TryLeg("egress", Sub()
             Using c As New System.Net.Sockets.TcpClient()
                 c.Connect("127.0.0.1", 4445)
-            End Using
-        Catch
-            ' no listener: the EID 3 attempt itself is the detection signal
-        End Try
-        Response.Write("behaviors-done")
+            End Using))
+        Response.Write("behaviors-done " & String.Join(" ", results.ToArray()))
     End Sub
 </script>
 <html><body>behaviors</body></html>
