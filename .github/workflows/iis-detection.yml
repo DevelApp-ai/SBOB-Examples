@@ -94,11 +94,33 @@ jobs:
           # lesson): analysisd setrlimit(RLIMIT_NOFILE, 458752) fails EPERM when the
           # container inherits a lower hard limit without CAP_SYS_RESOURCE, and the
           # daemon exits 1 ("Could not set resource limit for file descriptors").
-          docker run -d --name "$WAZUH_CONTAINER" \
-            --ulimit nofile=458752:458752 \
-            --cap-add=SYS_RESOURCE \
-            -p 1514:1514 -p 1515:1515 -p 55000:55000 \
-            "$WAZUH_IMAGE"
+          # Some runner nodes refuse the high --ulimit at container start (docker
+          # run exit 125), so fall back to --cap-add only (root can then raise the
+          # limit itself), then to a plain start.
+          started=0
+          for attempt in with-ulimit cap-only plain; do
+            docker rm -f "$WAZUH_CONTAINER" 2>/dev/null || true
+            case "$attempt" in
+              with-ulimit) FLAGS="--ulimit nofile=458752:458752 --cap-add=SYS_RESOURCE" ;;
+              cap-only)    FLAGS="--cap-add=SYS_RESOURCE" ;;
+              plain)       FLAGS="" ;;
+            esac
+            echo "docker run attempt: $attempt"
+            if docker run -d --name "$WAZUH_CONTAINER" $FLAGS \
+                -p 1514:1514 -p 1515:1515 -p 55000:55000 "$WAZUH_IMAGE"; then
+              echo "manager container started (attempt: $attempt)"
+              started=1
+              break
+            fi
+            echo "attempt $attempt failed (rc=$?)"
+          done
+          if [ "$started" -ne 1 ]; then
+            echo "FAIL: could not start the manager container on any attempt"
+            echo "host hard nofile: $(ulimit -Hn)"
+            docker info 2>&1 | grep -iE "nofile|cgroup" || true
+            docker ps -a 2>&1 || true
+            exit 1
+          fi
           for i in $(seq 1 96); do
             code=$(curl -sk -o /dev/null -w '%{http_code}' "$WAZUH_API" || true)
             if [ "$code" != "000" ] && [ -n "$code" ]; then echo "manager API up (HTTP $code)"; exit 0; fi
