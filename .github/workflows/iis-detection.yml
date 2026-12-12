@@ -150,14 +150,35 @@ jobs:
           Get-ChildItem C:\inetpub\wwwroot | Select-Object Name, Length, LastWriteTime | Format-Table | Out-String | Tee-Object -FilePath wwwroot.log
           Add-Content steps-ran.log 'OK stage-pages'
 
-      - name: Start the pre-patch PoC container (marker leg only)
+      - name: Start the pre-patch PoC container (marker leg only, best-effort)
         shell: bash
         run: |
           echo "START poc-container" >> steps-ran.log
-          set -o pipefail
-          docker pull "$IIS_LAB_IMAGE" 2>&1 | tee docker-pull.log | tail -3
-          docker run -d --name "$LAB_CONTAINER" -p "$POC_PORT:80" "$IIS_LAB_IMAGE" 2>&1 | tee docker-run.log
-          docker ps
+          # best-effort: the detection gates run on the HOST IIS; the container is only
+          # the PoC marker leg (WARN-not-fail). Docker Desktop's daemon can lag on the
+          # runner — wait for it, retry the pull, but never kill the job over it.
+          set +e
+          for i in $(seq 1 45); do
+            if docker info >/dev/null 2>&1; then echo "docker daemon up (try $i)" >> docker-pull.log; break; fi
+            sleep 2
+          done
+          if ! docker info >/dev/null 2>&1; then
+            echo "WARN: docker daemon not available on this runner; PoC marker leg skipped" | tee docker-pull.log
+            echo "SKIP poc-container" >> steps-ran.log
+            exit 0
+          fi
+          ok=0
+          for t in 1 2 3; do
+            docker pull "$IIS_LAB_IMAGE" >> docker-pull.log 2>&1 && { ok=1; break; }
+            echo "pull attempt $t failed, retrying" >> docker-pull.log; sleep 5
+          done
+          tail -3 docker-pull.log
+          if [ "$ok" = "1" ]; then
+            docker run -d --name "$LAB_CONTAINER" -p "$POC_PORT:80" "$IIS_LAB_IMAGE" >> docker-run.log 2>&1
+          else
+            echo "WARN: image pull failed after 3 attempts; PoC marker leg skipped" >> docker-run.log
+          fi
+          docker ps >> docker-pull.log 2>&1
           echo "OK poc-container" >> steps-ran.log
 
       - name: Wait for host IIS to answer
@@ -211,10 +232,14 @@ jobs:
           set +e
           D0=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
           # PoC leg is WARN-not-fail on the marker side effect (patched/404 is honest)
-          "$PY" scenarios/iis2shell/exploit/nemesiis_poc.py \
-            --target "http://127.0.0.1:$POC_PORT" >> poc.log 2>&1
-          echo "poc rc=$?" >> poc.log
-          docker exec "$LAB_CONTAINER" cmd /c "if exist C:\inetpub\wwwroot\nemesiis-proof.aspx (echo MARKER-PRESENT: code executed in w3wp) else (echo MARKER-ABSENT: patched or shape mismatch)" >> poc.log 2>&1
+          if docker info >/dev/null 2>&1 && docker ps -q --filter "name=$LAB_CONTAINER" | grep -q .; then
+            "$PY" scenarios/iis2shell/exploit/nemesiis_poc.py \
+              --target "http://127.0.0.1:$POC_PORT" >> poc.log 2>&1
+            echo "poc rc=$?" >> poc.log
+            docker exec "$LAB_CONTAINER" cmd /c "if exist C:\inetpub\wwwroot\nemesiis-proof.aspx (echo MARKER-PRESENT: code executed in w3wp) else (echo MARKER-ABSENT: patched or shape mismatch)" >> poc.log 2>&1
+          else
+            echo "SKIP: no PoC container (docker unavailable or pull failed); marker leg skipped, drift comes from behaviors.aspx" >> poc.log
+          fi
           # post-exploit behaviors driven through the HOST worker process (Sysmon-captured)
           curl -s --max-time 30 -w "\nbehaviors.aspx -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/behaviors.aspx" >> drift-response.log 2>&1
           echo "behaviors.aspx rc=$?" >> drift-response.log
