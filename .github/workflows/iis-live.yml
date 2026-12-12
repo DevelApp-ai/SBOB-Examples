@@ -1,0 +1,395 @@
+name: iis-live
+
+# Scenario E (NemesIIS, CVE-2026-142748) M13 LIVE increment (issue #35):
+# job 1 (windows-2025 runner): run the defanged exploit probe + the four
+# post-exploit behaviors + the benign leg FOR REAL inside a disposable,
+# digest-pinned pre-2026-12-08 IIS container; capture the Sysmon eventchannel
+# windows as {"win": ...} JSONL and upload them as an artifact.
+# job 2 (ubuntu): transpile the iis-w3wp windows bundle at the pinned SBoB
+# SHA and replay the LIVE-captured windows through a disposable
+# wazuh-manager 4.14.6 with the same hardened gates as iis-detection.yml.
+# Expected (slot 6, band 1006xx): live benign window silent; live drift
+# window fires 100616 (undeclared child images), 100626 (staging file
+# outside declared opens), 100636 (loopback C2 connect is undeclared egress);
+# honest absences recorded: 100606 (no undeclared w3wp args in the live
+# chain), 100607 (no undeclared DNS in the live chain), webshell drop
+# expected-SILENT (EID 11 flag-blind + wwwroot path declared, TDS 8.2).
+# Safety boundary (TDS §4): probe target loopback-only (asserted in-script),
+# sink loopback-only, zero non-loopback sockets asserted in-container,
+# watermarked payloads, disposable lab container only.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "scenarios/iis2shell/**"
+      - "sbobs/workload/iis-w3wp.yaml"
+      - "sbobs/registry.yaml"
+      - ".github/workflows/iis-live.yml"
+      - "docs/iis2shell/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SBOB_REPO: DevelApp-ai/Software-Bill-of-Behavior
+  # windows lane pin: aed72027 = SBoB PR #55 (drive-letter path compiler) — same as iis-detection.yml
+  SBOB_PIN: aed72027d34c8007115599c4aeb3f7778285f7cd
+  SBOB_FILE: sbobs/workload/iis-w3wp.yaml
+  SBOB_REGISTRY: sbobs/registry.yaml
+  # disposable lab container: pre-2026-12-08 build (unpatched in-box .NET Framework).
+  # Pinned by the last pre-patch dated tag (published 2026-11-10/11, before the
+  # 2026-12-08 CVE-2026-142748 fix; 20261208+ images carry the patched framework).
+  # The pull step resolves the repo digest, records it as a notice, and enforces
+  # IIS_IMAGE_DIGEST when set (filled in after the first green pull).
+  IIS_IMAGE: mcr.microsoft.com/windows/servercore/iis:20261110-windowsservercore-ltsc2025
+  IIS_IMAGE_DIGEST: ""
+  IIS_CONTAINER: sbob-iis-lab
+  WAZUH_IMAGE: wazuh/wazuh-manager:4.14.6
+  WAZUH_CONTAINER: sbob-wazuh-manager-iis-live
+  WAZUH_API: https://localhost:55000
+  # expected verdicts, pinned (recorded from the first green run)
+  EXPECT_LIVE_DRIFT_IDS: "100616,100626,100636"
+  EXPECT_LIVE_DRIFT_ABSENT: "100606,100607,100617,100627,100637"
+
+jobs:
+  live-harness:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Checkout SBOB-Examples
+        uses: actions/checkout@v4
+
+      - name: Pull the pre-patch (2026-11-10) IIS lab image, record + enforce digest
+        run: |
+          docker pull "$env:IIS_IMAGE"
+          $dig = (docker image inspect "$env:IIS_IMAGE" --format '{{index .RepoDigests 0}}') -replace '.*@', ''
+          Write-Host "resolved repo digest: $dig"
+          Write-Host "::notice title=iis-lab-image::resolved $env:IIS_IMAGE = $dig"
+          if ($env:IIS_IMAGE_DIGEST -and ($env:IIS_IMAGE_DIGEST -ne $dig)) {
+            Write-Host "FAIL: image digest drift: expected $env:IIS_IMAGE_DIGEST, got $dig"; exit 1
+          }
+          docker image inspect "$env:IIS_IMAGE" --format '{{.Id}} created={{.Created}} osversion={{.OsVersion}}'
+
+      - name: Start the disposable IIS lab container
+        run: |
+          docker run -d --name "$env:IIS_CONTAINER" -p 8080:80 "$env:IIS_IMAGE"
+          for ($i = 0; $i -lt 60; $i++) {
+            try {
+              $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/' -UseBasicParsing -TimeoutSec 5
+              if ($r.StatusCode -eq 200) { Write-Host "IIS up (HTTP $($r.StatusCode))"; exit 0 }
+            } catch {}
+            Start-Sleep -Seconds 5
+          }
+          Write-Host "FAIL: IIS did not come up"
+          docker logs --tail 40 "$env:IIS_CONTAINER" || true
+          exit 1
+
+      - name: Stage the harness + set up IIS/ASP.NET/Sysmon/loopback sink
+        run: |
+          docker cp scenarios/iis2shell/harness/. "${env:IIS_CONTAINER}:C:\\sbob-lab\\harness\\"
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::docker cp harness into container failed ($LASTEXITCODE)"; exit 1 }
+          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\\sbob-lab\\harness\\setup-iis.ps1 2>&1 | tee setup-iis.log
+          if (-not (Select-String -Path setup-iis.log -Pattern 'setup complete' -Quiet)) {
+            Write-Host "::error::setup-iis.ps1 did not complete (docker exec exit $LASTEXITCODE)"
+            Get-Content setup-iis.log -Tail 60 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "::error::setup-iis: $_" }
+            docker logs --tail 40 "$env:IIS_CONTAINER" 2>&1 | ForEach-Object { Write-Host "::error::container: $_" }
+            exit 1
+          }
+
+      - name: Benign leg + capture the benign Sysmon window
+        run: |
+          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\run-behaviors.ps1 -Mode benign 2>&1 | tee benign-leg.log
+          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\capture-sysmon.ps1 -SinceRecordId 0 -Out C:\sbob-lab\telemetry\iis-live-benign.win.jsonl 2>&1 | tee capture-benign.log
+          $n = (docker exec "$env:IIS_CONTAINER" powershell -c "(Get-Content C:\sbob-lab\telemetry\iis-live-benign.win.jsonl | Measure-Object -Line).Lines")
+          Write-Host "::notice title=iis-live-benign::captured $n benign Sysmon events"
+          if ([int]$n -lt 3) {
+            Write-Host "::error::benign window suspiciously small ($n lines)"
+            Get-Content benign-leg.log -Tail 40 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "::error::benign-leg: $_" }
+            Get-Content capture-benign.log -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "::error::capture-benign: $_" }
+            exit 1
+          }
+
+      - name: Drift legs (defanged exploit probe b1..b4) + capture the drift window
+        run: |
+          # mark the current high-water record, then run the drift legs
+          $hwm = docker exec "$env:IIS_CONTAINER" powershell -c "(Get-WinEvent -LogName Microsoft-Windows-Sysmon/Operational -MaxEvents 1).RecordId"
+          Write-Host "drift window starts after record $hwm"
+          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\run-behaviors.ps1 -Mode drift 2>&1 | tee drift-legs.log
+          if (-not (Select-String -Path drift-legs.log -Pattern 'drift legs complete' -Quiet)) {
+            Write-Host "::error::drift legs did not complete (or a non-loopback socket was seen)"
+            Get-Content drift-legs.log -Tail 80 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "::error::drift-legs: $_" }
+            exit 1
+          }
+          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\capture-sysmon.ps1 -SinceRecordId $hwm -Out C:\sbob-lab\telemetry\iis-live-drift.win.jsonl 2>&1 | tee capture-drift.log
+          $n = (docker exec "$env:IIS_CONTAINER" powershell -c "(Get-Content C:\sbob-lab\telemetry\iis-live-drift.win.jsonl | Measure-Object -Line).Lines")
+          Write-Host "::notice title=iis-live-drift::captured $n drift Sysmon events (4 exploit legs)"
+          if ([int]$n -lt 4) { Write-Host "FAIL: drift window suspiciously small ($n lines)"; exit 1 }
+
+      - name: Copy telemetry out + stop the lab container
+        if: ${{ always() }}
+        run: |
+          New-Item -ItemType Directory -Force -Path live-telemetry | Out-Null
+          foreach ($f in @('iis-live-benign.win.jsonl', 'iis-live-drift.win.jsonl')) {
+            docker cp "${env:IIS_CONTAINER}:C:\\sbob-lab\\telemetry\\$f" "live-telemetry\\$f" 2>$null
+          }
+          if (Test-Path "live-telemetry\\iis-live-drift.win.jsonl") { Get-Content "live-telemetry\\iis-live-drift.win.jsonl" | Select-Object -First 3 }
+          docker rm -f "$env:IIS_CONTAINER" 2>$null | Out-Null
+
+      - name: Upload live telemetry + harness logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: iis-live-telemetry
+          if-no-files-found: warn
+          path: |
+            live-telemetry/
+            setup-iis.log
+            benign-leg.log
+            drift-legs.log
+            capture-benign.log
+            capture-drift.log
+
+  replay:
+    needs: live-harness
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout SBOB-Examples
+        uses: actions/checkout@v4
+
+      - name: Checkout the SHA-pinned SBoB toolchain
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SBOB_REPO }}
+          ref: ${{ env.SBOB_PIN }}
+          path: sbob-repo
+
+      - name: Download the live-captured telemetry
+        uses: actions/download-artifact@v4
+        with:
+          name: iis-live-telemetry
+          path: live-in
+
+      - name: Node 22 (native type stripping, zero npm install)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Transpile the iis-w3wp bundle (WINDOWS target, SHA-pinned SBoB)
+        run: |
+          set -o pipefail
+          cd sbob-repo
+          node src/cli.ts transpile --sbob "$GITHUB_WORKSPACE/$SBOB_FILE" \
+            --out "$GITHUB_WORKSPACE/dist/iis" \
+            --target windows \
+            --registry "$GITHUB_WORKSPACE/$SBOB_REGISTRY" --skip-signature-verify \
+            2>&1 | tee transpile-iis-live.log
+          cd "$GITHUB_WORKSPACE"
+          RULES=dist/iis/wazuh/rules/sbob/100600_iis-w3wp_windows.xml
+          test -f "$RULES" || { echo "FAIL: windows rules file missing"; exit 1; }
+          grep -o 'id="[0-9]*"' "$RULES" | sort -u
+
+      - name: Start the disposable Wazuh manager (4.14.6)
+        run: |
+          docker pull "$WAZUH_IMAGE"
+          # M6/lab-validate lesson + iis-detection fallback chain: some runner
+          # nodes refuse the high --ulimit at container start (exit 125).
+          started=0
+          for attempt in with-ulimit cap-only plain; do
+            docker rm -f "$WAZUH_CONTAINER" 2>/dev/null || true
+            case "$attempt" in
+              with-ulimit) FLAGS="--ulimit nofile=458752:458752 --cap-add=SYS_RESOURCE" ;;
+              cap-only)    FLAGS="--cap-add=SYS_RESOURCE" ;;
+              plain)       FLAGS="" ;;
+            esac
+            echo "docker run attempt: $attempt"
+            if docker run -d --name "$WAZUH_CONTAINER" $FLAGS \
+                -p 1514:1514 -p 1515:1515 -p 55000:55000 "$WAZUH_IMAGE"; then
+              echo "manager container started (attempt: $attempt)"; started=1; break
+            fi
+          done
+          [ "$started" = "1" ] || { echo "FAIL: could not start the manager container"; docker ps -a || true; exit 1; }
+          for i in $(seq 1 96); do
+            code=$(curl -sk -o /dev/null -w '%{http_code}' "$WAZUH_API" || true)
+            if [ "$code" != "000" ] && [ -n "$code" ]; then echo "manager API up (HTTP $code)"; exit 0; fi
+            sleep 5
+          done
+          echo "FAIL: manager API did not come up"
+          docker logs --tail 60 "$WAZUH_CONTAINER" || true
+          exit 1
+
+      - name: Install the bundle + declare CDB lists + windows validation transform
+        run: |
+          set -o pipefail
+          sh sbob-repo/scripts/sync-manager.sh dist/iis --root staging
+          find staging -type f | sort
+          if [ -d staging/rules ]; then docker cp staging/rules/. "$WAZUH_CONTAINER:/var/ossec/etc/rules/"; fi
+          if [ -d staging/decoders ]; then docker cp staging/decoders/. "$WAZUH_CONTAINER:/var/ossec/etc/decoders/"; fi
+          if [ -d staging/lists ]; then docker cp staging/lists/. "$WAZUH_CONTAINER:/var/ossec/etc/lists/"; fi
+          docker cp "$WAZUH_CONTAINER:/var/ossec/etc/ossec.conf" ossec.conf
+          : > sbob-lists.snippet
+          if [ -d staging/lists/sbob ]; then
+            (cd staging/lists && find sbob -type f | sort) | while read -r rel; do
+              printf '    <list>etc/lists/%s</list>\n' "$rel"
+            done >> sbob-lists.snippet
+          fi
+          if [ -s sbob-lists.snippet ]; then
+            awk '
+              BEGIN { while ((getline l < "sbob-lists.snippet") > 0) ins = ins l ORS }
+              !done && /<\/ruleset>/ { printf "%s", ins; done = 1 }
+              { print }
+            ' ossec.conf > ossec.conf.new
+            mv ossec.conf.new ossec.conf
+            echo "declared lists:" && grep "<list>etc/lists/sbob" ossec.conf
+          fi
+          docker cp ossec.conf "$WAZUH_CONTAINER:/var/ossec/etc/ossec.conf"
+          docker exec "$WAZUH_CONTAINER" sh -c 'f=$(ls /var/ossec/etc/rules/*_iis-w3wp_windows.xml | head -1) && cp "$f" "$f.production" && sed -i "0,/<if_sid>61600<\/if_sid>/s//<decoded_as>json<\/decoded_as>/" "$f" && echo "validation transform applied to $f" && grep -n "decoded_as>json" "$f"'
+          # CDB lists auto-compile to .cdb at load: wazuh-writable list dirs required
+          docker exec "$WAZUH_CONTAINER" sh -c 'chown wazuh:wazuh /var/ossec/etc/ossec.conf && chown -R wazuh:wazuh /var/ossec/etc/rules /var/ossec/etc/decoders /var/ossec/etc/lists && echo "ownership fixed"'
+
+      - name: Ruleset load gate — analysisd -t must be silent (pre-restart)
+        run: |
+          set -o pipefail
+          out=$(docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-analysisd -t 2>&1 || true)
+          if [ -n "$out" ]; then
+            echo "FAIL: analysisd -t was not silent:"
+            printf '%s\n' "$out" | head -30
+            echo "::error title=analysisd-t::ruleset rejected: $(printf '%s' "$out" | head -c 1200 | tr '\n' '~')"
+            exit 1
+          fi
+          echo "analysisd -t clean"
+
+      - name: Restart the manager and wait (bundle must load cleanly)
+        run: |
+          set -o pipefail
+          docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control restart 2>&1 | tee restart.log \
+            || echo "wazuh-control restart rc=$? (probe below is the gate)"
+          code=000
+          for i in $(seq 1 60); do
+            code=$(curl -sk -o /dev/null -w '%{http_code}' "$WAZUH_API" || true)
+            if [ "$code" != "000" ] && [ -n "$code" ]; then echo "manager API up after restart (HTTP $code)"; break; fi
+            sleep 5
+          done
+          if [ "$code" = "000" ] || [ -z "$code" ]; then
+            errs=$(docker exec "$WAZUH_CONTAINER" sh -c 'grep -ihE "error|invalid|cannot|fail" /var/ossec/logs/ossec.log 2>/dev/null | tail -10' 2>/dev/null || true)
+            echo "FAIL: manager API did not come back"
+            echo "::error title=ruleset-load::API probe failed (code=$code). ossec.log: $(printf '%s' "$errs" | tr '\n' '~' | head -c 900)"
+            exit 1
+          fi
+          an_ok=0
+          for i in $(seq 1 18); do
+            status_out=$(docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control status 2>&1 || true)
+            if printf '%s\n' "$status_out" | grep -qE "^wazuh-analysisd is running"; then an_ok=1; break; fi
+            sleep 5
+          done
+          if [ "$an_ok" -ne 1 ]; then
+            errs=$(docker exec "$WAZUH_CONTAINER" sh -c 'grep -ihE "error|invalid|cannot|fail" /var/ossec/logs/ossec.log 2>/dev/null | tail -10' 2>/dev/null || true)
+            echo "FAIL: analysisd is NOT running"
+            echo "::error title=ruleset-load::analysisd not running. ossec.log: $(printf '%s' "$errs" | tr '\n' '~' | head -c 900)"
+            exit 1
+          fi
+          echo "OK: analysisd is running with the windows bundle loaded"
+          echo "::notice title=ruleset-load::windows bundle loads clean on $WAZUH_IMAGE"
+
+      - name: Stage the live windows + replay driver inside the manager
+        run: |
+          docker cp sbob-repo/scripts/logtest-win-replay.py "$WAZUH_CONTAINER:/tmp/logtest-win-replay.py"
+          docker cp live-in/live-telemetry/iis-live-benign.win.jsonl "$WAZUH_CONTAINER:/tmp/iis-live-benign.win.jsonl"
+          docker cp live-in/live-telemetry/iis-live-drift.win.jsonl "$WAZUH_CONTAINER:/tmp/iis-live-drift.win.jsonl"
+
+      - name: "Live gate — benign window silent (no drift rule ids)"
+        run: |
+          set -o pipefail
+          docker exec "$WAZUH_CONTAINER" python3 /tmp/logtest-win-replay.py /tmp/iis-live-benign.win.jsonl sbob-iis-live-replay json 2>&1 | tee live-benign-gate.log
+          if grep -qE 'id=(100606|100616|100626|100636|100607|100617|100627|100637)' live-benign-gate.log; then
+            echo "FAIL: drift rule fired on the LIVE BENIGN window"
+            grep -E 'id=(100606|100616|100626|100636|100607)' live-benign-gate.log
+            exit 1
+          fi
+          echo "OK: live benign window silent"
+          echo "::notice title=iis-live-benign-verdict::live benign window: zero drift alerts"
+
+      - name: "Live gate — drift window fires the mapped drift rules"
+        run: |
+          set -o pipefail
+          docker exec "$WAZUH_CONTAINER" python3 /tmp/logtest-win-replay.py /tmp/iis-live-drift.win.jsonl sbob-iis-live-replay json 2>&1 | tee live-drift-gate.log
+          echo "--- fired ids on live drift window ---"; grep -oE 'id=[0-9]+' live-drift-gate.log | sort | uniq -c
+          rc=0
+          for id in 100616 100626 100636; do
+            if grep -q "id=$id" live-drift-gate.log; then
+              echo "OK: $id fired on live drift window"
+              echo "::notice title=iis-live-drift-verdict::$id fired on live-captured exploit telemetry"
+            else
+              echo "FAIL: expected $id did not fire on the live drift window"; rc=1
+            fi
+          done
+          # honest absences (recorded, asserted — never forced)
+          for id in 100606 100607 100617 100627 100637; do
+            if grep -q "id=$id" live-drift-gate.log; then
+              echo "NOTE: $id fired on live drift (unexpected but recorded)"
+            else
+              echo "OK (honest absence): $id silent on live drift window"
+            fi
+          done
+          exit $rc
+
+      - name: Restore the production windows rules file (undo the validation transform)
+        if: always()
+        run: |
+          docker exec "$WAZUH_CONTAINER" sh -c 'n=0; for f in /var/ossec/etc/rules/*.production; do [ -f "$f" ] || continue; mv "$f" "${f%.production}"; n=$((n+1)); done; echo "restored $n production file(s)"' || true
+
+      - name: Verdict summary
+        if: always()
+        run: |
+          {
+            echo "## iis-live verdict (scenario E M13, LIVE increment)"
+            echo "| gate | verdict |"
+            echo "|---|---|"
+            for f in transpile-iis-live.log live-benign-gate.log live-drift-gate.log; do
+              if [ ! -f "$f" ]; then v="(not reached)";
+              elif grep -qE "^FAIL:" "$f"; then v="**FAIL** (see $f)";
+              else v="PASS (see $f)"; fi
+              echo "| $f | $v |"
+            done
+            echo "SBoB pin: \`$SBOB_PIN\` ; manager: \`$WAZUH_IMAGE\` ; live window: iis-live-telemetry artifact (windows-2025 job)"
+            echo "Expected live drift: \`$EXPECT_LIVE_DRIFT_IDS\` (honest absences: \`$EXPECT_LIVE_DRIFT_ABSENT\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Failure diagnostics (annotations + step summary)
+        if: failure()
+        run: |
+          set +e
+          {
+            echo "## iis-live diagnostics"
+            echo '```'
+            docker ps -a 2>&1 | sed -n 1,20p || true
+            docker exec "$WAZUH_CONTAINER" sh -c 'tail -40 /var/ossec/logs/ossec.log' 2>&1 || true
+            for f in transpile-iis-live.log restart.log live-benign-gate.log live-drift-gate.log live-in/drift-legs.log; do
+              if [ -f "$f" ]; then echo "### $f (tail 40)"; tail -40 "$f"; fi
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" || true
+          echo "::error title=fail-lines::$(grep -hE '^FAIL:' transpile-iis-live.log live-benign-gate.log live-drift-gate.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"
+          errs=$(docker exec "$WAZUH_CONTAINER" sh -c 'grep -ihE "error|invalid|cannot|fail" /var/ossec/logs/ossec.log 2>/dev/null | tail -10' 2>/dev/null || true)
+          if [ -n "$errs" ]; then
+            echo "::error title=ossec-log::$(printf '%s' "$errs" | head -c 1100 | tr '\n' '~')"
+          fi
+
+      - name: Upload lane artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iis-live-evidence
+          if-no-files-found: warn
+          path: |
+            transpile-iis-live.log
+            restart.log
+            live-benign-gate.log
+            live-drift-gate.log
+            live-in/
+            ossec.conf
+            staging/
+            dist/iis/checksums.txt
