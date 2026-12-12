@@ -183,8 +183,16 @@ jobs:
           echo "START benign" >> steps-ran.log
           set +e   # a single curl rc must not kill the step under the default -e; we log rc instead
           B0=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
-          for i in 1 2 3; do
-            curl -s --max-time 15 -o /dev/null -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx" >> benign.log 2>&1
+          for i in 1 2; do
+            curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx" > /dev/null 2>> benign.log
+            echo "request $i rc=$?" >> benign.log
+          done
+          # app-pool restart INSIDE the benign window: w3wp start (EID 1) + page recompile
+          # (EID 11 under Temporary ASP.NET Files) are declared behavior and must stay silent
+          C:\Windows\System32\inetsrv\iisreset.exe /noforce >> benign.log 2>&1; echo "iisreset rc=$?" >> benign.log
+          sleep 3
+          for i in 3 4; do
+            curl -s --max-time 15 -w "lab.aspx benign request $i -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/lab.aspx" > /dev/null 2>> benign.log
             echo "request $i rc=$?" >> benign.log
           done
           sleep 2
@@ -207,9 +215,8 @@ jobs:
           echo "poc rc=$?" >> poc.log
           docker exec "$LAB_CONTAINER" cmd /c "if exist C:\inetpub\wwwroot\nemesiis-proof.aspx (echo MARKER-PRESENT: code executed in w3wp) else (echo MARKER-ABSENT: patched or shape mismatch)" >> poc.log 2>&1
           # post-exploit behaviors driven through the HOST worker process (Sysmon-captured)
-          curl -s --max-time 30 "http://127.0.0.1:$LAB_PORT/behaviors.aspx" >> drift-response.log 2>&1
+          curl -s --max-time 30 -w "\nbehaviors.aspx -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/behaviors.aspx" >> drift-response.log 2>&1
           echo "behaviors.aspx rc=$?" >> drift-response.log
-          curl -s --max-time 15 -o /dev/null -w "behaviors.aspx drift request -> HTTP %{http_code}\n" "http://127.0.0.1:$LAB_PORT/behaviors.aspx" >> benign.log 2>&1
           sleep 3
           D1=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
           echo "D0=$D0" >> "$GITHUB_ENV"
@@ -222,14 +229,19 @@ jobs:
         shell: bash
         run: |
           echo "START export" >> steps-ran.log
-          set -o pipefail
-          wevtutil qe Microsoft-Windows-Sysmon/Operational /f:json /c:100000 /rd:true > sysmon-dump.json
-          wc -c sysmon-dump.json
+          set +e
+          wevtutil qe Microsoft-Windows-Sysmon/Operational /f:json /c:100000 /rd:true > sysmon-dump.json 2> wevtutil.err
+          echo "wevtutil rc=$?" >> export.log
+          wc -c sysmon-dump.json >> export.log 2>&1
+          head -c 300 wevtutil.err >> export.log 2>&1
           mkdir -p telemetry-run
           "$PY" scenarios/iis2shell/harness/export-sysmon.py \
             --outdir telemetry-run --raw-json sysmon-dump.json --scope-image w3wp.exe \
             --benign-start "$B0" --benign-end "$B1" \
-            --drift-start "$D0" --drift-end "$D1" 2>&1 | tee export.log
+            --drift-start "$D0" --drift-end "$D1" >> export.log 2>&1
+          echo "export rc=$?" >> export.log
+          cat export.log
+          grep -q "^exported:" export.log || { echo "FAIL: export did not produce windows"; exit 1; }
           echo "OK export" >> steps-ran.log
 
       - name: Safety + shape gate on the live capture
@@ -249,7 +261,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set +e
-          for f in steps-ran.log iis-image.log sysmon-dl.log sysmon-install.log sysmon-service.log iis-feature.log wwwroot.log docker-pull.log docker-run.log benign.log drift-response.log poc.log export.log capture-gate.log; do
+          for f in steps-ran.log iis-image.log sysmon-dl.log sysmon-install.log sysmon-service.log iis-feature.log wwwroot.log docker-pull.log docker-run.log benign.log drift-response.log poc.log wevtutil.err export.log capture-gate.log; do
             if [ -f "$f" ]; then
               echo "::error title=iis-lab:$f::$(tail -6 "$f" | tr '\n' '~' | head -c 500)"
             fi
@@ -265,7 +277,7 @@ jobs:
             echo "## iis-lab failure diagnostics - run ${{ github.run_id }}"
             echo '```'
             echo "### steps-ran.log"; cat steps-ran.log 2>/dev/null || true; echo
-            for f in iis-image.log sysmon-dl.log sysmon-install.log sysmon-service.log iis-feature.log wwwroot.log docker-pull.log docker-run.log benign.log drift-response.log poc.log export.log capture-gate.log; do
+            for f in iis-image.log sysmon-dl.log sysmon-install.log sysmon-service.log iis-feature.log wwwroot.log docker-pull.log docker-run.log benign.log drift-response.log poc.log wevtutil.err export.log capture-gate.log; do
               if [ -f "$f" ]; then echo "### $f (tail 20)"; tail -20 "$f"; echo; fi
             done
             echo "### sc query Sysmon64"; sc query Sysmon64 2>&1 | head -6 || true
@@ -300,6 +312,7 @@ jobs:
             benign.log
             drift-response.log
             poc.log
+            wevtutil.err
             export.log
             capture-gate.log
             sysmon-dump.json

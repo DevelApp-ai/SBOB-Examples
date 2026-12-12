@@ -2,9 +2,9 @@
 <%-- Post-exploit behavior driver (scenario E, issue #35). Requesting this page makes the
      w3wp worker process attempt the declared-vs-drift behaviors the detection lane must
      catch and the enforce lane must block. Loopback lab only. Each leg is Try/Catch-wrapped
-     so the page always reports per-leg status (in the ENFORCE lane AppLocker blocks the
-     exec legs and the page reports BLOCKED; in the DETECTION lane they run and Sysmon
-     captures them). Watermark header below. --%>
+     via a single-line lambda so the page always reports per-leg status (in the ENFORCE lane
+     AppLocker blocks the exec legs and the page reports BLOCKED; in the DETECTION lane
+     they run and Sysmon captures them). Watermark header below. --%>
 <%-- SBoB-Examples NemesIIS behaviors page - synthetic lab, no real malicious capability --%>
 <script runat="server">
     Function TryLeg(name As String, act As Action) As String
@@ -19,22 +19,16 @@
     Sub Page_Load()
         Dim results As New System.Collections.Generic.List(Of String)
         ' 1) exec image drift: undeclared child process image (detection: 100616)
-        results.Add(TryLeg("exec-image", Sub()
-            System.Diagnostics.Process.Start("cmd.exe", "/c whoami > C:\\Windows\\Temp\\pwned.txt")))
+        results.Add(TryLeg("exec-image", Sub() System.Diagnostics.Process.Start("cmd.exe", "/c whoami > C:\\Windows\\Temp\\pwned.txt")))
         ' 2) exec args drift: DECLARED image w3wp.exe with UNDECLARED arguments (detection: 100606)
-        results.Add(TryLeg("exec-args", Sub()
-            System.Diagnostics.Process.Start("C:\\Windows\\System32\\inetsrv\\w3wp.exe", "-drift-args-probe")))
+        results.Add(TryLeg("exec-args", Sub() System.Diagnostics.Process.Start("C:\\Windows\\System32\\inetsrv\\w3wp.exe", "-drift-args-probe")))
         ' 3) webshell-shaped write under declared wwwroot: EXPECTED SILENT on the windows path
         '    rule (Sysmon EID 11 flag-blind, TDS 8.2) and NOT blocked by AppLocker (exec-only
         '    policy) — honest residual in both lanes; exec drift catches it one step later
-        results.Add(TryLeg("wwwroot-write", Sub()
-            System.IO.File.WriteAllText("C:\\inetpub\\wwwroot\\shell.aspx", "<%@ Page Language=\\\"VB\\\" %>")))
+        results.Add(TryLeg("wwwroot-write", Sub() System.IO.File.WriteAllText("C:\\inetpub\\wwwroot\\shell.aspx", "<%@ Page Language=\\\"VB\\\" %>")))
         ' 4) egress drift: loopback-only connect attempt, no listener (detection: 100636;
         '    enforce lane blocks it at the firewall)
-        results.Add(TryLeg("egress", Sub()
-            Using c As New System.Net.Sockets.TcpClient()
-                c.Connect("127.0.0.1", 4445)
-            End Using))
+        results.Add(TryLeg("egress", Sub() New System.Net.Sockets.TcpClient().Connect("127.0.0.1", 4445)))
         Response.Write("behaviors-done " & String.Join(" ", results.ToArray()))
     End Sub
 </script>
