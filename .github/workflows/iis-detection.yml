@@ -124,13 +124,19 @@ jobs:
         shell: pwsh
         run: |
           Add-Content steps-ran.log 'START install-iis'
-          $ErrorActionPreference = 'Stop'
-          Install-WindowsFeature -Name Web-Server, Web-Asp-Net45, Web-Net-Ext45 | Out-String | Tee-Object -FilePath iis-feature.log
+          # NOTE: never keep $ErrorActionPreference='Stop' across a native command whose
+          # stderr is redirected with 2>&1 (each stderr line becomes an ErrorRecord and
+          # throws) — that is what killed the previous run at aspnet_regiis.
+          $ErrorActionPreference = 'Continue'
+          Install-WindowsFeature -Name Web-Server, Web-Asp-Net45, Web-Net-Ext45 2>&1 | Out-String | Tee-Object -FilePath iis-feature.log
           Get-WindowsFeature Web-Server, Web-Asp-Net45, Web-Net-Ext45 | Select-Object Name, InstallState | Format-Table | Out-String | Tee-Object -FilePath iis-feature.log -Append
+          if ((Get-WindowsFeature -Name Web-Server).InstallState -ne 'Installed') { 'FAIL: Web-Server not installed' | Tee-Object -FilePath iis-feature.log -Append; exit 1 }
           Get-Website | Select-Object Name, State | Format-Table | Out-String | Tee-Object -FilePath iis-feature.log -Append
           # .NET Framework 4.8.1 is inbox on Server 2025; register ASP.NET with IIS if the tool is present
           $regiis = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\aspnet_regiis.exe'
-          if (Test-Path $regiis) { & $regiis -i 2>&1 | Out-String | Tee-Object -FilePath iis-feature.log -Append } else { 'aspnet_regiis.exe not found' | Tee-Object -FilePath iis-feature.log -Append }
+          if (Test-Path $regiis) {
+            try { & $regiis -i 2>&1 | Out-String | Tee-Object -FilePath iis-feature.log -Append } catch { "aspnet_regiis -i threw: $($_.Exception.Message)" | Tee-Object -FilePath iis-feature.log -Append }
+          } else { 'aspnet_regiis.exe not found (framework not inbox?)' | Tee-Object -FilePath iis-feature.log -Append }
           Add-Content steps-ran.log 'OK install-iis'
 
       - name: Stage lab pages into the host default web site
