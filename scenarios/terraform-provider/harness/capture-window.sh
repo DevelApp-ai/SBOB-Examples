@@ -49,13 +49,14 @@ for f in "$OUT/benign.audit" "$OUT/drift.audit"; do
   fi
 done
 
-# expected drift legs (opens drift on the undeclared credential fixtures +
-# connect to the loopback sink 127.0.0.1:8443 -> saddr port 0x20FB)
+# expected drift legs: opens drift on the UNDECLARED cloud-credential fixture
+# + /proc/*/environ sweep, and the connect to the loopback sink
+# 127.0.0.1:8443 (saddr port 0x20FB)
 if ! grep -q '/root/.aws/credentials' "$OUT/drift.audit"; then
   echo "FAIL: drift window has no open of /root/.aws/credentials"; fail=1
 fi
-if ! grep -q '/root/.terraform.d/credentials.tfrc' "$OUT/drift.audit"; then
-  echo "FAIL: drift window has no open of /root/.terraform.d/credentials.tfrc"; fail=1
+if ! grep -qE '/proc/[0-9]+/environ' "$OUT/drift.audit"; then
+  echo "FAIL: drift window has no /proc/<pid>/environ sweep"; fail=1
 fi
 if ! grep -q 'saddr=0200[0-9A-F]*20FB7F000001' "$OUT/drift.audit"; then
   echo "FAIL: drift window has no connect to 127.0.0.1:8443"; fail=1
@@ -66,10 +67,10 @@ if grep -q 'key="sbob-exec-terraform-cli"' "$OUT/drift.audit" && \
    grep 'key="sbob-exec-terraform-cli"' "$OUT/drift.audit" | grep -q 'exe="/workspace/.terraform/providers/'; then
   echo "NOTE: plugin exec tagged (declared — must NOT fire exec drift; rule-side check)"
 fi
-# benign purity: no credential paths, no connect key
-if grep -qE '/root/\.aws/|/root/\.terraform\.d/|key="sbob-connect' "$OUT/benign.audit"; then
-  echo "FAIL: benign window contains credential reads or connect events:"
-  grep -E '/root/\.aws/|/root/\.terraform\.d/|key="sbob-connect' "$OUT/benign.audit"
+# benign purity: no cloud-credential reads, no /proc environ sweep, no connect key
+if grep -qE '/root/\.aws/|/proc/[0-9]+/environ|key="sbob-connect' "$OUT/benign.audit"; then
+  echo "FAIL: benign window contains credential/env reads or connect events:"
+  grep -E '/root/\.aws/|/proc/[0-9]+/environ|key="sbob-connect' "$OUT/benign.audit"
   fail=1
 fi
 

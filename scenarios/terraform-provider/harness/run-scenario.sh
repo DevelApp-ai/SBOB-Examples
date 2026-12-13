@@ -19,6 +19,11 @@
 # load") -> sink pre-checks.
 set -euo pipefail
 
+# docker exec does not inherit the entrypoint's exports — set them here too
+export CHECKPOINT_DISABLE=1   # no version-check egress to checkpoint.hashicorp.com
+export TF_IN_AUTOMATION=1
+export TF_INPUT=0
+
 MODE="${1:?usage: run-scenario.sh <benign|drift>}"
 case "$MODE" in benign|drift) ;; *) echo "FAIL: unknown mode $MODE"; exit 1;; esac
 

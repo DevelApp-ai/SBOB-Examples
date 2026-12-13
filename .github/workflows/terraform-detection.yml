@@ -1,0 +1,364 @@
+name: terraform-detection
+
+# Scenario F (TerraformProvider2Creds) M14 lane: layer-2 runtime detection
+# (issue #39). Live replay of the trojanized-provider exfil against the
+# transpiled terraform-cli SBoB bundle.
+#
+# Proves, in one disposable CI environment (TDS §7):
+#   1. the terraform-cli bundle transpiles from the SHA-pinned SBoB toolchain
+#      (slot 7, rule band 1007xx)
+#   2. the benign AND trojanized provider runs execute FOR REAL inside the
+#      disposable terraform workload container, loopback-only (TDS §4):
+#      filesystem-mirror provider install (zero network), loopback sink on
+#      127.0.0.1:8443
+#   3. the capture is faithful and safe (check_capture.py: loopback-only
+#      sockets, benign declared-only, drift legs present)
+#   4. the LIVE-captured windows replay through the wazuh logtest API:
+#      benign silent (zero alerts); drift fires the opens drift 100721
+#      (undeclared /root/.aws/credentials + /proc/*/environ reads) and the
+#      egress base 100730 (connect to the sink), sustained 100722 after 8
+#      repeats; exec drift 100711 correctly ABSENT (the provider plugin path
+#      is declared — scenario A 100211 precedent: in-process code is not exec
+#      drift)
+#
+# Honest boundaries recorded (TDS §9): on wazuh 4.14.6 the egress base is
+# event-level (issue #50) — it fires on the connect event, peer precision is
+# the enforcement layer's job (terraform-enforce.yml); DNS-only egress entries
+# are not evaluable from auditd SOCKADDR (TDS 8). There is no recorded
+# corpus for scenario F in the SBoB repo, so the corpus/api legs of the php
+# lane do not apply; the live gates are the proof.
+#
+# Observer model: same as php-detection — auditd runs ON THE NODE (runner
+# containers cannot hold the audit netlink), the node audit log is bind-mounted
+# read-only into the workload container, and the SBoB audit fragment's Mode A
+# exe-scoped keys cover BOTH exact execs (/usr/local/bin/terraform and the
+# locked provider plugin path), so the plugin process's opens/connects are
+# tagged and visible.
+#
+# Expected-verdict assertions, never permanently red (TDS §7).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "scenarios/terraform-provider/**"
+      - "sbobs/workload/terraform-cli.yaml"
+      - ".github/workflows/terraform-detection.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # SHA-pinned toolchain (TDS §7/§8, M14 pin per TDS v1.5 §6).
+  SBOB_REPO: DevelApp-ai/Software-Bill-of-Behavior
+  SBOB_PIN: e0271464d0b8a90183e61deefd8b34471687be41
+  WAZUH_IMAGE: wazuh/wazuh-manager:4.14.6
+  WAZUH_CONTAINER: sbob-wazuh-manager
+  WAZUH_API: https://localhost:55000
+  WAZUH_API_USER: wazuh
+  WAZUH_API_PASS: wazuh
+  WORKLOAD_CONTAINER: sbob-tf-workload
+  MIRROR_REL: registry.terraform.io/hashicorp/awsbeta/1.0.0/linux_amd64/terraform-provider-awsbeta_1.0.0_linux_amd64.zip
+
+jobs:
+  terraform-detection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout SBOB-Examples
+        uses: actions/checkout@v4
+
+      - name: Checkout the SHA-pinned SBoB toolchain
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SBOB_REPO }}
+          ref: ${{ env.SBOB_PIN }}
+          path: sbob-repo
+
+      - name: Node 22 (native type stripping, zero npm install)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Go (build the fixture provider, benign + trojanized)
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Build the fixture provider zips (benign + trojanized, same version path)
+        run: |
+          set -e
+          cd scenarios/terraform-provider/provider-src
+          go mod tidy
+          mkdir -p /tmp/tfzip/benign /tmp/tfzip/trojanized
+          (cd benign && go build -o /tmp/tfzip/benign/terraform-provider-awsbeta_v1.0.0 .)
+          (cd trojanized && go build -o /tmp/tfzip/trojanized/terraform-provider-awsbeta_v1.0.0 .)
+          (cd /tmp/tfzip/benign && zip -q /tmp/tfzip/benign.zip terraform-provider-awsbeta_v1.0.0)
+          (cd /tmp/tfzip/trojanized && zip -q /tmp/tfzip/trojanized.zip terraform-provider-awsbeta_v1.0.0)
+          ls -la /tmp/tfzip/*.zip
+          sha256sum /tmp/tfzip/*.zip
+
+      - name: Start the node-side audit observer (auditd on the CI node)
+        run: |
+          sudo apt-get update -qq >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq auditd >/dev/null 2>&1 || true
+          sudo service auditd start >/dev/null 2>&1 || sudo auditd || true
+          sleep 1
+          sudo auditctl -s 2>&1 || true
+          sudo auditctl -l >/dev/null 2>&1 || { echo "FAIL: node auditctl not functional"; exit 1; }
+          echo "OK: node-side auditd is the observer"
+
+      - name: Transpile the terraform-cli bundle (SHA-pinned SBoB toolchain)
+        run: |
+          node sbob-repo/src/cli.ts transpile \
+            --sbob sbobs/workload/terraform-cli.yaml \
+            --registry sbobs/registry.yaml \
+            --out "$GITHUB_WORKSPACE/dist/tf" \
+            --target linux \
+            --skip-signature-verify
+          echo "--- bundle files ---"
+          find dist/tf -type f | sort
+          test -f dist/tf/wazuh/audit/sbob/terraform-cli.rules \
+            || { echo "FAIL: transpiled audit fragment missing"; exit 1; }
+          echo "--- generated audit fragment (Mode A exe-scoped keys) ---"
+          cat dist/tf/wazuh/audit/sbob/terraform-cli.rules
+          echo "--- rule ids ---"
+          grep -oE 'id="1[0-9]{5}"' dist/tf/wazuh/rules/sbob/100700_terraform-cli_linux.xml | sort -u | tr '\n' ' '; echo
+
+      - name: Build the terraform workload image
+        run: |
+          set -o pipefail
+          docker build \
+            -f scenarios/terraform-provider/workload/Dockerfile \
+            -t sbob-terraform:ci \
+            scenarios/terraform-provider 2>&1 | tee docker-build.log
+
+      - name: Run the workload container (node audit log mounted read-only)
+        run: |
+          docker run -v /var/log/audit:/host-audit:ro \
+            -d --name "$WORKLOAD_CONTAINER" sbob-terraform:ci
+          for i in $(seq 1 60); do
+            if docker exec "$WORKLOAD_CONTAINER" \
+                 curl -s -o /dev/null http://127.0.0.1:8443/health 2>/dev/null; then
+              echo "workload ready (loopback sink on 8443)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "FAIL: workload container did not become ready"
+          docker logs "$WORKLOAD_CONTAINER" 2>&1 | tail -40 || true
+          exit 1
+
+      - name: Load the SBoB audit fragment into the node kernel
+        run: |
+          sudo auditctl -D 2>/dev/null || true
+          sudo auditctl -R dist/tf/wazuh/audit/sbob/terraform-cli.rules
+          echo "--- loaded rules (node) ---"
+          sudo auditctl -l
+          # emission probe: the memfd signature rule is node-scoped with no
+          # exe filter, so a memfd_create on the runner MUST log key sbob-memfd
+          before=$(sudo grep -c 'key="sbob-memfd"' /var/log/audit/audit.log 2>/dev/null || echo 0)
+          python3 - <<'PYEOF'
+          import ctypes
+          libc = ctypes.CDLL(None, use_errno=True)
+          fd = libc.memfd_create(b"sbob-node-probe", 0)
+          print("probe memfd_create fd:", fd)
+          PYEOF
+          sleep 2
+          after=$(sudo grep -c 'key="sbob-memfd"' /var/log/audit/audit.log 2>/dev/null || echo 0)
+          echo "sbob-memfd record count: before=$before after=$after"
+          [ "${after:-0}" -gt "${before:-0}" ] \
+            && echo "OK: node-side sbob emission works" \
+            || { echo "FAIL: node-side sbob emission broken (probe not logged)"; exit 1; }
+
+      - name: Benign run (clean provider) + drift run (trojanized, same version path), capture windows
+        run: |
+          set -o pipefail
+          rc=0
+          MIRROR="/opt/mirror/$MIRROR_REL"
+
+          # benign: clean build in the mirror
+          docker exec "$WORKLOAD_CONTAINER" mkdir -p "$(dirname "$MIRROR")"
+          docker cp /tmp/tfzip/benign.zip "$WORKLOAD_CONTAINER:$MIRROR"
+          b0=$(sudo wc -l < /var/log/audit/audit.log)
+          docker exec "$WORKLOAD_CONTAINER" bash /opt/harness/run-scenario.sh benign 2>&1 | tee benign-run.log || rc=$?
+          b1=$(sudo wc -l < /var/log/audit/audit.log)
+
+          # drift: trojanized build published under the SAME version/path
+          # (stolen registry sync + signing keys defeat version/signature checks)
+          docker cp /tmp/tfzip/trojanized.zip "$WORKLOAD_CONTAINER:$MIRROR"
+          d0=$(sudo wc -l < /var/log/audit/audit.log)
+          docker exec "$WORKLOAD_CONTAINER" bash /opt/harness/run-scenario.sh drift 2>&1 | tee drift-run.log || rc=$?
+          d1=$(sudo wc -l < /var/log/audit/audit.log)
+
+          echo "window bounds: benign=[$b0,$b1] drift=[$d0,$d1]"
+          mkdir -p telemetry-run
+          sudo bash scenarios/terraform-provider/harness/capture-window.sh \
+            /var/log/audit/audit.log "$b0" "$b1" "$d0" "$d1" telemetry-run 2>&1 | tee capture.log || rc=$?
+          sudo grep -E "^(type=SYSCALL|type=EXECVE|type=PATH|type=SOCKADDR)" /var/log/audit/audit.log \
+            | tail -200 > telemetry-run/audit-tail.log || true
+          echo "--- benign window (tail) ---"; tail -20 telemetry-run/benign.audit 2>/dev/null || true
+          echo "--- drift window (tail) ---"; tail -30 telemetry-run/drift.audit 2>/dev/null || true
+          echo "--- sink log (drift) ---"
+          docker cp "$WORKLOAD_CONTAINER:/opt/telemetry/sink.log" telemetry-run/sink.log || true
+          cat telemetry-run/sink.log 2>/dev/null || true
+          exit $rc
+
+      - name: Capture parity + safety check (loopback-only, benign purity, drift legs)
+        run: |
+          set -o pipefail
+          python3 scenarios/terraform-provider/harness/check_capture.py \
+            telemetry-run/benign.audit telemetry-run/drift.audit 2>&1 | tee parity-check.log
+
+      - name: Upload telemetry artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-provider-telemetry
+          if-no-files-found: warn
+          path: |
+            docker-build.log
+            benign-run.log
+            drift-run.log
+            capture.log
+            parity-check.log
+            telemetry-run/benign.audit
+            telemetry-run/drift.audit
+            telemetry-run/audit-tail.log
+            telemetry-run/sink.log
+
+      # ---- detection stack: the proven lab-validate pattern, pinned SBoB ----
+
+      - name: Start the disposable Wazuh manager (4.14.6)
+        run: |
+          docker pull "$WAZUH_IMAGE"
+          docker run -d --name "$WAZUH_CONTAINER" \
+            -p 1514:1514 -p 1515:1515 -p 55000:55000 \
+            "$WAZUH_IMAGE"
+          for i in $(seq 1 96); do
+            code=$(curl -sk -o /dev/null -w '%{http_code}' "$WAZUH_API" || true)
+            if [ "$code" != "000" ] && [ -n "$code" ]; then echo "manager API up (HTTP $code)"; exit 0; fi
+            if [ $((i % 12)) -eq 0 ]; then echo "...still waiting for the API (HTTP $code)"; fi
+            sleep 5
+          done
+          echo "manager API did not come up"
+          docker logs --tail 60 "$WAZUH_CONTAINER" || true
+          exit 1
+
+      - name: Install the bundle + declare the CDB lists in ossec.conf
+        run: |
+          sh sbob-repo/scripts/sync-manager.sh dist/tf --root staging
+          find staging -type f | sort
+          if [ -d staging/rules ]; then
+            docker cp staging/rules/. "$WAZUH_CONTAINER:/var/ossec/etc/rules/"
+          fi
+          if [ -d staging/decoders ]; then
+            docker cp staging/decoders/. "$WAZUH_CONTAINER:/var/ossec/etc/decoders/"
+          fi
+          if [ -d staging/lists ]; then
+            docker cp staging/lists/. "$WAZUH_CONTAINER:/var/ossec/etc/lists/"
+          fi
+          docker cp "$WAZUH_CONTAINER:/var/ossec/etc/ossec.conf" ossec.conf
+          : > sbob-lists.snippet
+          if [ -d staging/lists/sbob ]; then
+            (cd staging/lists && find sbob -type f | sort) | while read -r rel; do
+              printf '    <list>etc/lists/%s</list>\n' "$rel"
+            done >> sbob-lists.snippet
+          fi
+          if [ -s sbob-lists.snippet ]; then
+            awk '
+              BEGIN { while ((getline l < "sbob-lists.snippet") > 0) ins = ins l ORS }
+              !done && /<\/ruleset>/ { printf "%s", ins; done = 1 }
+              { print }
+            ' ossec.conf > ossec.conf.new
+            mv ossec.conf.new ossec.conf
+            echo "declared lists:" && grep "<list>etc/lists/sbob" ossec.conf
+          else
+            echo "no CDB lists in this bundle — ossec.conf left untouched"
+          fi
+          docker cp ossec.conf "$WAZUH_CONTAINER:/var/ossec/etc/ossec.conf"
+
+      - name: Restart the manager and wait for the API (bundle must load cleanly)
+        run: |
+          docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control restart 2>&1 | tee restart.log \
+            || echo "wazuh-control restart rc=$? (continuing — the probe below is the gate)"
+          code=000
+          for i in $(seq 1 60); do
+            code=$(curl -sk -o /dev/null -w '%{http_code}' "$WAZUH_API" || true)
+            if [ "$code" != "000" ] && [ -n "$code" ]; then echo "manager API up after restart (HTTP $code)"; break; fi
+            sleep 5
+          done
+          if [ "$code" = "000" ] || [ -z "$code" ]; then
+            echo "FAIL: manager API did not come back after the bundle install"
+            exit 1
+          fi
+          if docker exec "$WAZUH_CONTAINER" /var/ossec/bin/wazuh-control status 2>/dev/null | grep -q "analysisd.*running"; then
+            echo "analysisd running with the bundle loaded"
+            exit 0
+          fi
+          echo "FAIL: analysisd is NOT running — the manager rejected the ruleset"
+          exit 1
+
+      - name: "Live gate — benign telemetry silent (declared behavior only, zero alerts)"
+        run: |
+          set -o pipefail
+          SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
+            node scenarios/terraform-provider/harness/logtest-replay.ts \
+            --api "$WAZUH_API" \
+            --file telemetry-run/benign.audit --mode benign --repeats 8 2>&1 | tee live-benign-gate.log
+
+      - name: "Live gate — drift fires opens drift 100721 + egress base 100730 (sustained 100722); exec drift 100711 stays absent (100211 precedent)"
+        run: |
+          set -o pipefail
+          SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
+            node scenarios/terraform-provider/harness/logtest-replay.ts \
+            --api "$WAZUH_API" \
+            --file telemetry-run/drift.audit --mode drift \
+            --expect 100721,100730 \
+            --expect-absent 100711 \
+            --expect-sustained 100722 \
+            --repeats 8 2>&1 | tee live-drift-gate.log
+
+      - name: Verdict summary
+        if: always()
+        run: |
+          {
+            echo "## terraform-detection verdict"
+            echo "| gate | verdict |"
+            echo "|---|---|"
+            for f in benign-run.log drift-run.log capture.log parity-check.log live-benign-gate.log live-drift-gate.log; do
+              if [ ! -f "$f" ]; then v="(not reached)"; \
+              elif grep -qE "^FAIL:|^ERROR:" "$f"; then v="**FAIL** (see $f)"; \
+              else v="PASS (see $f)"; fi
+              echo "| $f | $v |"
+            done
+            echo "SBoB toolchain pin: \`${SBOB_PIN}\` ; manager: \`$WAZUH_IMAGE}\`"
+            echo "Telemetry windows: attached as the \`terraform-provider-telemetry\` artifact"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Failure diagnostics (step summary)
+        if: failure()
+        run: |
+          set +e
+          {
+            echo "## terraform-detection diagnostics"
+            echo '```'
+            echo "--- workload container ---"
+            docker ps -a 2>&1 | sed -n 1,20p || true
+            docker logs --tail 80 "$WORKLOAD_CONTAINER" 2>&1 || true
+            echo "--- node auditctl ---"
+            sudo auditctl -l 2>&1 || true
+            echo "--- node audit log tail ---"
+            sudo tail -80 /var/log/audit/audit.log 2>&1 || true
+            echo "--- manager ossec.log tail ---"
+            docker exec "$WAZUH_CONTAINER" sh -c 'tail -40 /var/ossec/logs/ossec.log' 2>&1 || true
+            echo "--- gate logs ---"
+            for f in benign-run.log drift-run.log capture.log parity-check.log live-benign-gate.log live-drift-gate.log; do
+              if [ -f "$f" ]; then echo "### $f (tail 40)"; tail -40 "$f"; fi
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" || true
+          echo "::error title=fail-lines::$(grep -hE '^FAIL:|^ERROR:' benign-run.log drift-run.log capture.log parity-check.log live-benign-gate.log live-drift-gate.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"
+          echo "::error title=loaded-rules::$(sudo auditctl -l 2>&1 | tr '\n' '~' | head -c 700)"
