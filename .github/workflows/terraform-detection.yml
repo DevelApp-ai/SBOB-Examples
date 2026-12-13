@@ -93,8 +93,11 @@ jobs:
           cd scenarios/terraform-provider/provider-src
           go mod tidy
           mkdir -p /tmp/tfzip/benign /tmp/tfzip/trojanized
-          (cd benign && go build -o /tmp/tfzip/benign/terraform-provider-awsbeta_v1.0.0 .)
-          (cd trojanized && go build -o /tmp/tfzip/trojanized/terraform-provider-awsbeta_v1.0.0 .)
+          # CGO_ENABLED=0: static binary — the workload image is alpine (musl);
+          # a glibc-dynamic build from the ubuntu runner fails fork/exec there
+          (cd benign && CGO_ENABLED=0 go build -o /tmp/tfzip/benign/terraform-provider-awsbeta_v1.0.0 .)
+          (cd trojanized && CGO_ENABLED=0 go build -o /tmp/tfzip/trojanized/terraform-provider-awsbeta_v1.0.0 .)
+          chmod +x /tmp/tfzip/benign/terraform-provider-awsbeta_v1.0.0 /tmp/tfzip/trojanized/terraform-provider-awsbeta_v1.0.0
           (cd /tmp/tfzip/benign && zip -q /tmp/tfzip/benign.zip terraform-provider-awsbeta_v1.0.0)
           (cd /tmp/tfzip/trojanized && zip -q /tmp/tfzip/trojanized.zip terraform-provider-awsbeta_v1.0.0)
           ls -la /tmp/tfzip/*.zip
