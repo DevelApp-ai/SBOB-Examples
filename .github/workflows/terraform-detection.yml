@@ -181,9 +181,11 @@ jobs:
           # probe, one terraform exec in the container, read back the exe= path
           # (this IS the path audit records, so the mapping is exact).
           sudo auditctl -a always,exit -F arch=b64 -S execve -k sbob-probe
-          docker exec "$WORKLOAD_CONTAINER" /usr/local/bin/terraform version >/dev/null 2>&1 || true
-          sleep 2
-          TEXE=$(sudo grep 'key="sbob-probe"' /var/log/audit/audit.log 2>/dev/null | grep -o 'exe="[^"]*"' | grep '/usr/local/bin/terraform$' | tail -1 | sed 's/^exe="//; s/"$//')
+          docker exec "$WORKLOAD_CONTAINER" /usr/local/bin/terraform version >/dev/null 2>&1 || echo "WARN: terraform version exec rc=$?"
+          sleep 3
+          echo "::error title=probe-sample::$(sudo grep 'key="sbob-probe"' /var/log/audit/audit.log 2>/dev/null | grep -o 'exe="[^"]*"' | sort -u | grep -i terraform | tail -5 | tr '\n' '~' | head -c 500)"
+          echo "::error title=probe-count::$(sudo grep -c 'key="sbob-probe"' /var/log/audit/audit.log 2>/dev/null || true)"
+          TEXE=$(sudo grep 'key="sbob-probe"' /var/log/audit/audit.log 2>/dev/null | grep -o 'exe="[^"]*"' | grep '/usr/local/bin/terraform' | tail -1 | sed 's/^exe="//; s/"$//; s/ (deleted)$//')
           sudo auditctl -D 2>/dev/null || true
           ROOTFS=${TEXE%/usr/local/bin/terraform}
           echo "node-visible terraform exe: $TEXE"
