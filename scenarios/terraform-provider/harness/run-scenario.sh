@@ -24,6 +24,11 @@ export CHECKPOINT_DISABLE=1   # no version-check egress to checkpoint.hashicorp.
 export TF_IN_AUTOMATION=1
 export TF_INPUT=0
 
+# keep terraform/go-plugin temp files inside the declared /workspace/* tree
+# (SBoB opens wildcards are whole-segment absolute paths; /tmp/* would drift)
+export TMPDIR=/workspace/tmp
+mkdir -p "$TMPDIR"
+
 MODE="${1:?usage: run-scenario.sh <benign|drift>}"
 case "$MODE" in benign|drift) ;; *) echo "FAIL: unknown mode $MODE"; exit 1;; esac
 

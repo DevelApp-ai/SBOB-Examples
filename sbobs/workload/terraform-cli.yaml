@@ -22,13 +22,16 @@
 #   - opens: the whole /workspace working tree via /workspace/* (SBoB path
 #     wildcards are whole-segment only, so the coarse form is the honest
 #     declaration: it covers the *.tf sources, the lock file, the
-#     .terraform/ plugin cache and the state files), plus the resolver read,
-#     the CLI config files (/root/.terraformrc,
-#     /root/.terraform.d/credentials.tfrc — terraform itself reads both
-#     every run) and the Go runtime's steady
-#     /sys/kernel/mm/transparent_hugepage read. Cloud-credential paths
-#     (~/.aws/) and /proc/*/environ are deliberately UNDECLARED: a stealer
-#     reading cloud keys or sweeping process env drifts here.
+#     .terraform/ plugin cache, the state files AND the temp dir — the
+#     harness points TMPDIR at /workspace/tmp so go-plugin/terraform temp
+#     files stay inside the declared tree), plus the resolver read, the CLI
+#     config files (/root/.terraformrc, /root/.terraform.d/credentials.tfrc
+#     — terraform itself reads both every run) and the Go runtime's steady
+#     reads (/sys/kernel/mm/transparent_hugepage/hpage_pmd_size,
+#     /proc/sys/net/core/somaxconn, /etc/localtime + the zoneinfo lookup
+#     forms). Cloud-credential paths (~/.aws/) and /proc/*/environ are
+#     deliberately UNDECLARED: a stealer reading cloud keys or sweeping
+#     process env drifts here.
 #   - egress: registry.terraform.io + the declared release mirror only
 #     (TCP 443). A POST to any other peer — a raw-IP collection server
 #     included — is egress drift; the loopback sink stand-in is never
@@ -60,8 +63,9 @@ spec:
   - path: /workspace/.terraform/providers/*
     args: ['…']
   opens:
-  # whole workspace working tree (rw): *.tf sources, .terraform.lock.hcl,
-  # .terraform/ plugin cache, *.tfstate
+  # whole workspace working tree incl. TMPDIR=/workspace/tmp (rw):
+  # *.tf sources, .terraform.lock.hcl, .terraform/ plugin cache, *.tfstate,
+  # go-plugin handshake temp files
   - flags: [O_RDONLY, O_WRONLY, O_CREAT]
     path: /workspace/*
   - flags: [O_RDONLY]
@@ -70,8 +74,19 @@ spec:
     path: /root/.terraformrc
   - flags: [O_RDONLY]
     path: /root/.terraform.d/credentials.tfrc
+  # Go runtime steady-state reads
   - flags: [O_RDONLY]
     path: /sys/kernel/mm/transparent_hugepage/hpage_pmd_size
+  - flags: [O_RDONLY]
+    path: /proc/sys/net/core/somaxconn
+  - flags: [O_RDONLY]
+    path: /etc/localtime
+  - flags: [O_RDONLY]
+    path: /usr/share/zoneinfo/*
+  # fixture note: the provider binary is built with the CI runner's Go, so
+  # its compiled-in GOROOT zoneinfo lookup is attempted at runtime
+  - flags: [O_RDONLY]
+    path: /opt/hostedtoolcache/*
   egress:
   - identifier: terraform-registry
     type: external
