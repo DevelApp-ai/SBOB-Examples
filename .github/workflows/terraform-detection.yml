@@ -358,7 +358,7 @@ jobs:
           echo "::notice title=sink-log::$(cat telemetry-run/sink.log 2>/dev/null | tr '\n' '~' | head -c 500)"
           echo "::notice title=capture-histo::$(grep -h 'histogram' capture.log 2>/dev/null | tr '\n' '~' | head -c 600)"
           echo "::notice title=drift-exes::$(grep -o 'exe="[^"]*"' telemetry-run/drift.audit 2>/dev/null | sort | uniq -c | tr '\n' '~' | head -c 600)"
-          echo "::notice title=drift-paths::$(grep -o 'name="[^"]*"' telemetry-run/drift.audit 2>/dev/null | sort | uniq -c | sort -rn | head -15 | tr '\n' '~' | head -c 900)"
+          echo "::notice title=all-paths::$(grep -ho 'name="[^"]*"' telemetry-run/benign.audit telemetry-run/drift.audit 2>/dev/null | sort | uniq -c | sort -rn | head -25 | tr '\n' '~' | head -c 1500)"
           echo "::notice title=auditctl-plugin::$(sudo auditctl -l 2>/dev/null | grep 'providers' | tr '\n' '~' | head -c 600)"
           exit $rc
 

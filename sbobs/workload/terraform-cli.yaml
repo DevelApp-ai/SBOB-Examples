@@ -19,10 +19,13 @@
 #     not exec drift — scenario A 100211 precedent: code running INSIDE a
 #     declared provider process is not exec drift). The provider's
 #     observable sins are the opens + egress below, not exec.
-#   - opens: workspace *.tf read, the lock file, the .terraform/ plugin
-#     cache, local state files, resolver read, the CLI config files
-#     (/root/.terraformrc, /root/.terraform.d/credentials.tfrc — terraform
-#     itself reads both every run) and the Go runtime's steady
+#   - opens: the whole /workspace working tree via /workspace/* (SBoB path
+#     wildcards are whole-segment only, so the coarse form is the honest
+#     declaration: it covers the *.tf sources, the lock file, the
+#     .terraform/ plugin cache and the state files), plus the resolver read,
+#     the CLI config files (/root/.terraformrc,
+#     /root/.terraform.d/credentials.tfrc — terraform itself reads both
+#     every run) and the Go runtime's steady
 #     /sys/kernel/mm/transparent_hugepage read. Cloud-credential paths
 #     (~/.aws/) and /proc/*/environ are deliberately UNDECLARED: a stealer
 #     reading cloud keys or sweeping process env drifts here.
@@ -57,14 +60,10 @@ spec:
   - path: /workspace/.terraform/providers/*
     args: ['…']
   opens:
-  - flags: [O_RDONLY]
-    path: /workspace/*.tf
-  - flags: [O_RDONLY]
-    path: /workspace/.terraform.lock.hcl
+  # whole workspace working tree (rw): *.tf sources, .terraform.lock.hcl,
+  # .terraform/ plugin cache, *.tfstate
   - flags: [O_RDONLY, O_WRONLY, O_CREAT]
-    path: /workspace/.terraform/*
-  - flags: [O_RDONLY, O_WRONLY, O_CREAT]
-    path: /workspace/*.tfstate
+    path: /workspace/*
   - flags: [O_RDONLY]
     path: /etc/resolv.conf
   - flags: [O_RDONLY]
