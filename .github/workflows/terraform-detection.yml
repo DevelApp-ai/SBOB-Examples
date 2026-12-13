@@ -166,32 +166,7 @@ jobs:
             echo "::error title=workload-logs::$(docker logs "$WORKLOAD_CONTAINER" 2>&1 | tail -40 | tr '\n' '~' | head -c 900)"
             exit 1
           fi
-          # node-side view of the container rootfs (php lane delta 7): auditd
-          # records exe= through the node-visible rootfs path (overlay2 merged dir
-          # or containerd snapshot), NOT the in-container path. Resolve it
-          # empirically: start a sleep in the container and readlink its
-          # /proc/<pid>/exe with sudo (root-owned proc needs root; docker
-          # inspect State.Pid/GraphDriver are unreliable on containerd-store
-          # runners, observed live 2026-12-13).
-          docker exec -d "$WORKLOAD_CONTAINER" /bin/sleep 120 || true
-          sleep 1
-          ROOTFS=""
-          for d in /proc/[0-9]*; do
-            cmd=$(sudo tr '\0' ' ' < "$d/cmdline" 2>/dev/null || true)
-            [ "$cmd" = "sleep 120 " ] || continue
-            exe=$(sudo readlink "$d/exe" 2>/dev/null || true)
-            case "$exe" in
-              */bin/sleep) ROOTFS=${exe%/bin/sleep} ;;
-            esac
-            [ -n "$ROOTFS" ] && break
-          done
-          echo "container rootfs (node view): $ROOTFS"
-          echo "::error title=rootfs-probe::rootfs=$ROOTFS tf=$(sudo test -e "$ROOTFS/usr/local/bin/terraform" && echo yes || echo no)"
-          if [ -z "$ROOTFS" ] || [ "$ROOTFS" = "/" ] || ! sudo test -e "$ROOTFS/usr/local/bin/terraform"; then
-            echo "FAIL: could not resolve the container rootfs path node-side"
-            exit 1
-          fi
-          printf '%s' "$ROOTFS" > merged-dir.txt
+
 
       - name: Load the SBoB audit fragment into the node kernel
         run: |
@@ -199,9 +174,28 @@ jobs:
           # NOTE: auditctl -R returns non-zero if ANY line errors, so do not
           # gate on its rc; gate on the loaded list instead.
           sudo auditctl -R dist/tf/wazuh/audit/sbob/terraform-cli.rules || echo "WARN: auditctl -R reported a failing line (continuing; the loaded-list gate below is authoritative)"
-          # rootfs mapping (delta 7): same Mode A rules, exe=<rootfs>/..., so the
-          # containerized terraform + provider plugin events get tagged
-          ROOTFS=$(cat merged-dir.txt)
+          # rootfs mapping (delta 7): node-side auditd records a container
+          # process's exe= through the node-visible rootfs path (overlay2
+          # merged dir or containerd snapshot), NOT the in-container path.
+          # Discover it from the audit log itself: a temporary catch-all execve
+          # probe, one terraform exec in the container, read back the exe= path
+          # (this IS the path audit records, so the mapping is exact).
+          sudo auditctl -a always,exit -F arch=b64 -S execve -k sbob-probe
+          docker exec "$WORKLOAD_CONTAINER" /usr/local/bin/terraform version >/dev/null 2>&1 || true
+          sleep 2
+          TEXE=$(sudo grep 'key="sbob-probe"' /var/log/audit/audit.log 2>/dev/null | grep -o 'exe="[^"]*"' | grep '/usr/local/bin/terraform$' | tail -1 | sed 's/^exe="//; s/"$//')
+          sudo auditctl -D 2>/dev/null || true
+          ROOTFS=${TEXE%/usr/local/bin/terraform}
+          echo "node-visible terraform exe: $TEXE"
+          echo "container rootfs (node view): $ROOTFS"
+          echo "::error title=rootfs-probe::texe=$TEXE rootfs=$ROOTFS"
+          if [ -z "$ROOTFS" ] || [ "$ROOTFS" = "/" ] || [ "$ROOTFS" = "$TEXE" ]; then
+            echo "FAIL: could not discover the container rootfs from the audit log"
+            exit 1
+          fi
+          printf '%s' "$ROOTFS" > merged-dir.txt
+          # the probe's auditctl -D wiped the contract fragment — reload it
+          sudo auditctl -R dist/tf/wazuh/audit/sbob/terraform-cli.rules || echo "WARN: contract reload reported a failing line (continuing)"
           sed "s|-F exe=/|-F exe=$ROOTFS/|g" dist/tf/wazuh/audit/sbob/terraform-cli.rules \
             > dist/tf/wazuh/audit/sbob/terraform-cli-rootfs.rules
           echo "--- rootfs-mapped fragment (exe= lines) ---"
