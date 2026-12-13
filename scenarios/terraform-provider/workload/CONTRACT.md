@@ -30,3 +30,23 @@ Same as scenario B: GitHub-hosted runner containers cannot hold the audit
 netlink, so the CI lane runs auditd node-side and bind-mounts
 `/var/log/audit` read-only into the container as `/host-audit`. The audit
 rules exist only for the lifetime of the CI job on a recycled runner.
+
+Kernel mechanics (verified against torvalds/linux `kernel/audit_fsnotify.c`,
+observed live on the runners 2026-12-13): on these kernels an audit `-F exe=`
+filter is an fsnotify MARK, not a string — at rule-add the kernel resolves the
+path node-side (`kern_path_parent`, ENOENT if it does not exist, which aborts
+`auditctl -R` at the first offending line) and matches events by the executed
+file's dev+ino. Consequences the lane encodes:
+
+- node-side auditd records a container process's `exe=` as the IN-CONTAINER
+  path (verified live with a catch-all execve probe), and
+- the lane bind-mounts a node-side `/workspace` into the container at
+  `/workspace` and PRIMES the locked provider install (a real
+  `terraform init` from the filesystem mirror) BEFORE loading the fragment, so
+  the plugin path exists node-side at rule-add and the container's plugin
+  exec shares the node file's dev+ino, so the Mode A exe-scoped rules tag the
+  plugin process directly;
+- after the fragment loads, the `.terraform/providers` tree is never deleted
+  (FS_DELETE_SELF on the watched parent dir would auto-remove the exe rule);
+  the benign→drift swap overwrites the installed plugin binary in place
+  (same inode), so the mark keeps matching.

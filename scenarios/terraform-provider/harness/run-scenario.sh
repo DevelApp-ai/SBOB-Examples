@@ -28,7 +28,15 @@ MODE="${1:?usage: run-scenario.sh <benign|drift>}"
 case "$MODE" in benign|drift) ;; *) echo "FAIL: unknown mode $MODE"; exit 1;; esac
 
 cd /workspace
-rm -rf .terraform .terraform.lock.hcl terraform.tfstate terraform.tfstate.backup
+# NOTE: do NOT `rm -rf .terraform` here. The node-side audit fragment's
+# exe= rule for the locked plugin path is a kernel fsnotify mark bound to the
+# PARENT DIR of that path (modern kernels resolve exe= to dev+ino at rule-add
+# and match events by inode): deleting .terraform fires FS_DELETE_SELF on the
+# watched dir and the kernel auto-removes the rule. The provider install is
+# primed by the lane BEFORE the fragment loads, and the benign->drift swap
+# overwrites the installed binary IN PLACE (same inode), so init stays a no-op
+# and the mark keeps matching. Only the mutable state is reset.
+rm -rf terraform.tfstate terraform.tfstate.backup
 : > /opt/telemetry/sink.log
 
 echo "[harness] mode=$MODE: terraform init (filesystem mirror, zero network)"

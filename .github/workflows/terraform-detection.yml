@@ -32,12 +32,25 @@ name: terraform-detection
 # containers cannot hold the audit netlink), the node audit log is bind-mounted
 # read-only into the workload container. On these runners node-side auditd
 # records a container process's exe= as the IN-CONTAINER path (verified live
-# 2026-12-13 with a catch-all execve probe: exe="/usr/local/bin/terraform"), so
-# the SBoB audit fragment's Mode A exe-scoped keys cover BOTH exact execs
-# (/usr/local/bin/terraform and the locked provider plugin path) and the plugin
-# process's opens/connects are tagged and visible. The lane re-asserts this
-# shape at runtime and fails loudly if a runner ever resolves exe= through a
-# rootfs/overlay2 prefix (the php lane's delta 7 shape) instead.
+# 2026-12-13 with a catch-all execve probe: exe="/usr/local/bin/terraform").
+#
+# Kernel mechanics (torvalds/linux kernel/audit_fsnotify.c, observed live on
+# the runners 2026-12-13): an audit `-F exe=` filter is an fsnotify MARK, not
+# a string — at rule-add the kernel resolves the path NODE-side
+# (kern_path_parent; ENOENT if missing, which makes `auditctl -R` abort at the
+# first offending line, so NO open/connect rules loaded in the first lane run)
+# and matches events by the executed file's dev+ino. The lane therefore:
+#   - bind-mounts a node-side /workspace into the container at /workspace,
+#   - PRIMES the locked provider install (real `terraform init` from the
+#     filesystem mirror) BEFORE loading the fragment, so the plugin path
+#     exists node-side at rule-add and the container's plugin exec shares the
+#     node file's dev+ino — the Mode A exe-scoped keys then tag BOTH exact
+#     execs and the plugin process's opens/connects,
+#   - never deletes .terraform/providers after the load (FS_DELETE_SELF on the
+#     watched parent dir auto-removes the exe rule); the benign→drift swap
+#     overwrites the installed plugin binary IN PLACE (same inode).
+# The generated fragment itself is consumed byte-identical; this is a harness
+# adaptation, recorded here and in workload/CONTRACT.md.
 #
 # Expected-verdict assertions, never permanently red (TDS §7).
 
@@ -144,9 +157,19 @@ jobs:
             -t sbob-terraform:ci \
             scenarios/terraform-provider 2>&1 | tee docker-build.log
 
-      - name: Run the workload container (node audit log mounted read-only)
+      - name: Prepare the node-visible workspace (bind-mount source for /workspace)
         run: |
-          docker run -v /var/log/audit:/host-audit:ro \
+          # The audit exe= mark for the locked plugin path resolves node-side
+          # and matches by dev+ino, so /workspace must be the SAME filesystem
+          # object on node and in the container: bind-mount it.
+          sudo mkdir -p /workspace
+          sudo cp scenarios/terraform-provider/workload/workspace/main.tf /workspace/main.tf
+          sudo chmod 0644 /workspace/main.tf
+          ls -la /workspace
+
+      - name: Run the workload container (node audit log + node-visible workspace mounted)
+        run: |
+          docker run -v /var/log/audit:/host-audit:ro -v /workspace:/workspace \
             -d --name "$WORKLOAD_CONTAINER" sbob-terraform:ci \
             || { echo "FAIL: docker run failed"; docker ps -a | head -5; exit 1; }
           for i in $(seq 1 60); do
@@ -164,6 +187,23 @@ jobs:
             exit 1
           fi
 
+      - name: Prime the locked provider install (node-visible before rule load)
+        run: |
+          # Real `terraform init` from the filesystem mirror installs the benign
+          # provider into the bind-mounted /workspace, so the locked plugin path
+          # EXISTS NODE-SIDE when the audit fragment is loaded (kernel exe= marks
+          # resolve the path at rule-add: ENOENT aborts `auditctl -R`).
+          MIRROR="/opt/mirror/$MIRROR_REL"
+          PLUGIN="/workspace/.terraform/providers/$MIRROR_REL"
+          docker exec "$WORKLOAD_CONTAINER" mkdir -p "$(dirname "$MIRROR")"
+          docker cp /tmp/tfprov/benign/terraform-provider-awsbeta_v1.0.0 "$WORKLOAD_CONTAINER:$MIRROR"
+          docker exec "$WORKLOAD_CONTAINER" bash -c \
+            'cd /workspace && CHECKPOINT_DISABLE=1 TF_IN_AUTOMATION=1 TF_INPUT=0 /usr/local/bin/terraform init -input=false -no-color' 2>&1 | tail -12
+          sudo test -x "$PLUGIN" \
+            || { echo "FAIL: locked plugin path not present/executable node-side at $PLUGIN"; exit 1; }
+          echo "OK: locked plugin path exists node-side: $PLUGIN"
+          sudo stat -c 'node plugin dev:ino = %d:%i  %n' "$PLUGIN"
+          echo "::notice title=node-plugin-stat::$(sudo stat -c '%d:%i %n' "$PLUGIN" 2>/dev/null)"
 
       - name: Load the SBoB audit fragment into the node kernel
         run: |
@@ -198,10 +238,14 @@ jobs:
           sudo auditctl -l | grep -q 'key="sbob-\|key=sbob-' \
             || { echo "FAIL: no sbob rules loaded node-side"; exit 1; }
           echo "OK: sbob rules loaded ($(sudo auditctl -l | grep -c 'key=\"sbob-\|key=sbob-') rules)"
-          if sudo auditctl -l | grep -q 'exe=/workspace/.terraform/providers'; then
-            echo "OK: the locked plugin exe rule loaded node-side"
+          PLUGIN_RULES=$(sudo auditctl -l | grep -c 'exe=/workspace/.terraform/providers' || true)
+          # hard gate: all 4 Mode A plugin lines (execve b64/b32 + open + connect)
+          # must be loaded — kernel exe= marks resolve the path at rule-add
+          if [ "$PLUGIN_RULES" -ge 4 ]; then
+            echo "OK: the locked plugin exe rules loaded node-side ($PLUGIN_RULES lines)"
           else
-            echo "WARN: the locked plugin exe rule is NOT in the loaded list — plugin syscalls will be untagged; capture diagnostics will show the real exe= shape"
+            echo "FAIL: only $PLUGIN_RULES plugin exe rules loaded (need 4) — the primed node-side plugin file must exist at rule-add time; plugin syscalls would be untagged"
+            exit 1
           fi
           echo "::notice title=auditctl-l-full::$(sudo auditctl -l 2>/dev/null | tr '\n' '~' | head -c 2500)"
           echo "::notice title=auditctl-counts::total=$(sudo auditctl -l | grep -c 'key=') sbob=$(sudo auditctl -l | grep -c 'key=\"sbob-\|key=sbob-') plugin=$(sudo auditctl -l | grep -c 'exe=/workspace/.terraform/providers')"
@@ -240,8 +284,16 @@ jobs:
           b1=$(sudo wc -l < /var/log/audit/audit.log)
 
           # drift: trojanized build published under the SAME version/path
-          # (stolen registry sync + signing keys defeat version/signature checks)
+          # (stolen registry sync + signing keys defeat version/signature checks).
+          # The mirror copy is narrative; the INSTALLED plugin is overwritten IN
+          # PLACE node-side (same inode, no fsnotify churn) so the loaded exe=
+          # mark keeps matching and the plugin's opens/connects stay tagged.
           docker cp /tmp/tfprov/trojanized/terraform-provider-awsbeta_v1.0.0 "$WORKLOAD_CONTAINER:$MIRROR"
+          PLUGIN="/workspace/.terraform/providers/$MIRROR_REL"
+          sudo cat /tmp/tfprov/trojanized/terraform-provider-awsbeta_v1.0.0 > "$PLUGIN"
+          sudo chmod 0755 "$PLUGIN"
+          echo "installed plugin overwritten in place: $(sudo stat -c 'dev:ino=%d:%i' "$PLUGIN")"
+          echo "::notice title=drift-plugin-stat::$(sudo stat -c '%d:%i %s bytes' "$PLUGIN" 2>/dev/null)"
           d0=$(sudo wc -l < /var/log/audit/audit.log)
           docker exec "$WORKLOAD_CONTAINER" bash /opt/harness/run-scenario.sh drift 2>&1 | tee drift-run.log || rc=$?
           sleep 3   # auditd flush
