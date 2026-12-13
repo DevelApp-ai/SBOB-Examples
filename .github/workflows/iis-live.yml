@@ -75,8 +75,8 @@ jobs:
             } catch { Write-Host "mcr token probe failed: $($_.Exception.Message)" }
             docker pull "$env:IIS_IMAGE"
             if ($LASTEXITCODE -eq 0) { $pulled = $true; break }
-            Write-Host "docker pull attempt $a failed (exit $LASTEXITCODE); backoff and retry"
-            Start-Sleep -Seconds (60 * $a)
+            Write-Host "docker pull attempt $a failed (exit $LASTEXITCODE); backoff 45s*$a and retry (MCR anonymous quota is intermittent per edge IP)"
+            Start-Sleep -Seconds (45 * $a)
           }
           if (-not $pulled) { Write-Host "::error::docker pull failed after 6 attempts"; exit 1 }
           $dig = (docker image inspect "$env:IIS_IMAGE" --format '{{index .RepoDigests 0}}') -replace '.*@', ''
