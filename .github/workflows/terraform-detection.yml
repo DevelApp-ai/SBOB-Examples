@@ -203,18 +203,28 @@ jobs:
           echo "terraform-init rc=$?"
           tail -20 prime-init.log
           echo "::notice title=prime-init-log::$(tr '\n' '~' < prime-init.log | head -c 1600)"
-          echo "::notice title=prime-node-ws::$(sudo ls -laR /workspace 2>/dev/null | head -40 | tr '\n' '~' | head -c 1400)"
-          echo "::notice title=prime-ctr-ws::$(docker exec "$WORKLOAD_CONTAINER" ls -laR /workspace 2>/dev/null | head -40 | tr '\n' '~' | head -c 1400)"
+          echo "::notice title=prime-plugin-dir-node::$(sudo ls -la "$(dirname "$PLUGIN")" 2>/dev/null | tr '\n' '~' | head -c 900)"
+          echo "::notice title=prime-plugin-dir-ctr::$(docker exec "$WORKLOAD_CONTAINER" ls -la "$(dirname "$PLUGIN")" 2>/dev/null | tr '\n' '~' | head -c 900)"
+          # Normalize the installed plugin to a REAL executable regular file at
+          # the locked path NODE-side (terraform may hard-link or copy from the
+          # mirror; a link into /opt/mirror would not resolve node-side). The
+          # bind mount makes this the same inode the container execs.
+          if [ -L "$PLUGIN" ] || [ ! -f "$PLUGIN" ] || [ ! -x "$PLUGIN" ]; then
+            echo "plugin entry not a plain executable file node-side — normalizing with cp"
+            sudo rm -f "$PLUGIN"
+            sudo cp /tmp/tfprov/benign/terraform-provider-awsbeta_v1.0.0 "$PLUGIN"
+            sudo chmod 0755 "$PLUGIN"
+          fi
           sudo test -x "$PLUGIN"; rc=$?
           echo "::notice title=prime-node-plugin-test::rc=$rc path=$PLUGIN"
           if [ "$rc" -ne 0 ]; then
             echo "::error title=prime-failed::locked plugin path not present/executable node-side at $PLUGIN"
-            echo "FAIL: locked plugin path not present/executable node-side at $PLUGIN (see prime-init-log / prime-node-ws annotations)"
+            echo "FAIL: locked plugin path not present/executable node-side at $PLUGIN (see prime-* annotations)"
             exit 1
           fi
           echo "OK: locked plugin path exists node-side: $PLUGIN"
-          sudo stat -c 'node plugin dev:ino = %d:%i  %n' "$PLUGIN"
-          echo "::notice title=node-plugin-stat::$(sudo stat -c '%d:%i %n' "$PLUGIN" 2>/dev/null)"
+          echo "::notice title=node-plugin-stat::$(sudo stat -c 'node %d:%i %s bytes %n' "$PLUGIN" 2>/dev/null)"
+          echo "::notice title=ctr-plugin-stat::$(docker exec "$WORKLOAD_CONTAINER" stat -c 'ctr %d:%i %s bytes %n' "$PLUGIN" 2>/dev/null)"
 
       - name: Load the SBoB audit fragment into the node kernel
         run: |
