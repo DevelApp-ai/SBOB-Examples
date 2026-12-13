@@ -35,6 +35,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 env:
   SBOB_REPO: DevelApp-ai/Software-Bill-of-Behavior
@@ -212,6 +213,31 @@ jobs:
             drift-legs.log
             capture-benign.log
             capture-drift.log
+
+      - name: Post failure diagnostics as a PR comment (readback channel — job logs are sign-in gated)
+        if: failure() && github.event.pull_request.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+        run: |
+          $parts = @('## iis-live live-harness failure diagnostics', '```')
+          $parts += "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          $parts += ''
+          $parts += 'docker ps -a:'; $parts += (docker ps -a 2>&1 | Out-String)
+          foreach ($f in @('setup-features.log','setup-iis.log','benign-leg.log','drift-legs.log','capture-benign.log','capture-drift.log')) {
+            if (Test-Path $f) { $parts += "### $f (tail 60)"; $parts += ((Get-Content $f -Tail 60 -ErrorAction SilentlyContinue) -join "`n") }
+          }
+          $c = docker logs --tail 40 "$env:IIS_CONTAINER" 2>&1 | Out-String
+          if ($c) { $parts += '### docker logs (tail 40)'; $parts += $c }
+          $parts += '```'
+          $body = ($parts -join "`n")
+          if ($body.Length -gt 60000) { $body = $body.Substring(0, 60000) }
+          $json = @{ body = $body } | ConvertTo-Json -Compress
+          $uri = "https://api.github.com/repos/${{ github.repository }}/issues/$PR_NUM/comments"
+          try {
+            Invoke-RestMethod -Uri $uri -Method Post -Headers @{ Authorization = "Bearer $GH_TOKEN"; Accept = 'application/vnd.github+json' } -Body $json -ContentType 'application/json'
+            Write-Host 'posted diagnostics comment to PR'
+          } catch { Write-Host "diagnostics comment post failed: $($_.Exception.Message)" }
 
   replay:
     needs: live-harness
