@@ -30,10 +30,16 @@ name: terraform-detection
 #
 # Observer model: same as php-detection — auditd runs ON THE NODE (runner
 # containers cannot hold the audit netlink), the node audit log is bind-mounted
-# read-only into the workload container, and the SBoB audit fragment's Mode A
-# exe-scoped keys cover BOTH exact execs (/usr/local/bin/terraform and the
-# locked provider plugin path), so the plugin process's opens/connects are
-# tagged and visible.
+# read-only into the workload container. Known boundary (php lane delta 7):
+# node-side auditd resolves a container process's exe through the overlay2
+# merged path (/var/lib/docker/overlay2/<id>/merged/...), NOT the in-container
+# path, so the contract's exe-scoped Mode A rules do not match as-is. This lane
+# maps them: after `docker run` it reads the container's MergedDir via
+# `docker inspect`, generates an overlay2-mapped copy of the transpiled audit
+# fragment (exe=<MergedDir>/... on the Mode A lines), loads it node-side, and
+# strips the MergedDir prefix from the captured windows before replay — the
+# same mapping a production node-side agent performs. On a self-hosted node with
+# the in-container observer the contract paths match directly.
 #
 # Expected-verdict assertions, never permanently red (TDS §7).
 
@@ -148,13 +154,17 @@ jobs:
             if docker exec "$WORKLOAD_CONTAINER" \
                  curl -s -o /dev/null http://127.0.0.1:8443/health 2>/dev/null; then
               echo "workload ready (loopback sink on 8443)"
-              exit 0
+              break
             fi
             sleep 2
           done
-          echo "FAIL: workload container did not become ready"
-          docker logs "$WORKLOAD_CONTAINER" 2>&1 | tail -40 || true
-          exit 1
+          docker exec "$WORKLOAD_CONTAINER" curl -s -o /dev/null http://127.0.0.1:8443/health \
+            || { echo "FAIL: workload container did not become ready"; docker logs "$WORKLOAD_CONTAINER" 2>&1 | tail -40 || true; exit 1; }
+          # node-side view of the container rootfs: exe= in audit records resolves
+          # through this overlay2 merged path (php lane delta 7)
+          MERGED=$(docker inspect -f '{{.GraphDriver.Data.MergedDir}}' "$WORKLOAD_CONTAINER")
+          echo "container MergedDir: $MERGED"
+          printf '%s' "$MERGED" > merged-dir.txt
 
       - name: Load the SBoB audit fragment into the node kernel
         run: |
@@ -162,6 +172,14 @@ jobs:
           # NOTE: auditctl -R returns non-zero if ANY line errors, so do not
           # gate on its rc; gate on the loaded list instead.
           sudo auditctl -R dist/tf/wazuh/audit/sbob/terraform-cli.rules || echo "WARN: auditctl -R reported a failing line (continuing; the loaded-list gate below is authoritative)"
+          # overlay2 mapping (delta 7): same Mode A rules, exe=<MergedDir>/...,
+          # so the containerized terraform + provider plugin events get tagged
+          MERGED=$(cat merged-dir.txt)
+          sed "s|-F exe=/|-F exe=$MERGED/|g" dist/tf/wazuh/audit/sbob/terraform-cli.rules \
+            > dist/tf/wazuh/audit/sbob/terraform-cli-overlay2.rules
+          echo "--- overlay2-mapped fragment (exe= lines) ---"
+          grep -- '-F exe=' dist/tf/wazuh/audit/sbob/terraform-cli-overlay2.rules
+          sudo auditctl -R dist/tf/wazuh/audit/sbob/terraform-cli-overlay2.rules || echo "WARN: overlay2 auditctl -R reported a failing line (continuing)"
           echo "--- loaded rules (node) ---"
           sudo auditctl -l
           # hard gate: the fragment MUST have installed sbob keys
@@ -220,6 +238,11 @@ jobs:
           mkdir -p telemetry-run
           sudo bash scenarios/terraform-provider/harness/capture-window.sh \
             /var/log/audit/audit.log "$b0" "$b1" "$d0" "$d1" telemetry-run 2>&1 | tee capture.log || rc=$?
+          # observer mapping (delta 7): rewrite exe=<MergedDir>/... back to the
+          # in-container contract paths so the rule-side CDB comparisons match
+          MERGED=$(cat merged-dir.txt)
+          sudo sed -i "s|$MERGED||g" telemetry-run/benign.audit telemetry-run/drift.audit
+          echo "normalized overlay2 exe paths out of the captured windows"
           sudo grep -E "^(type=SYSCALL|type=EXECVE|type=PATH|type=SOCKADDR)" /var/log/audit/audit.log \
             | tail -200 > telemetry-run/audit-tail.log || true
           echo "--- benign window (tail) ---"; tail -20 telemetry-run/benign.audit 2>/dev/null || true
