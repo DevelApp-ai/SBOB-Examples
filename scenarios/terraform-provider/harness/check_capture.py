@@ -13,9 +13,15 @@ windows BEFORE any replay, asserting:
           benign init makes zero network connections)
   shape   record types and auditd field shapes match the corpora
           (SYSCALL/EXECVE/PATH/SOCKADDR, key=, exe=, saddr=)
-  benign  only declared behavior: every PATH under the contract's declared
-          opens[] (see sbobs/workload/terraform-cli.yaml); NO /root/.aws/
-          reads, NO /proc/<pid>/environ sweep, NO connect key
+  benign  negative legs only: NO /root/.aws/ reads, NO /proc/<pid>/environ
+          sweep, NO connect key, and a non-empty /workspace/ window. A
+          path-by-path "declared-only" assertion is impossible here: the
+          audit fragment's exe= mark tags the WHOLE terraform/plugin process,
+          so the window also contains runtime opens (ld.so.cache, locale,
+          ...) that the contract does not list; the authoritative benign
+          purity check is the live replay gate, which asserts ZERO alerts on
+          this window (drift fires rule-side on the undeclared sensitive
+          overlay, not on every runtime open)
   drift   the stealer legs MUST be present: an open of /root/.aws/credentials,
           a /proc/<pid>/environ sweep, and a connect to the loopback sink
           127.0.0.1:8443
@@ -102,10 +108,15 @@ def check(path: str, expect_drift: bool) -> list[str]:
             problems.append(f"{path}: no connect to loopback sink 127.0.0.1:8443 (egress-base leg 100730)")
     else:
         for n in path_names:
-            if not n.startswith(DECLARED_OPEN_PREFIXES):
-                problems.append(f"{path}: undeclared open in benign window: {n}: {next(ln for ln in paths if fields(ln).get('name') == n)}")
+            if n.startswith("/root/.aws/") or re.match(r"^/proc/[0-9]+/environ$", n):
+                problems.append(f"{path}: benign window reads credential/env path {n}")
         if any(fields(ln).get("key", "").startswith("sbob-connect") for ln in syscalls):
             problems.append(f"{path}: connect key in benign window")
+        if not any(n.startswith("/workspace/") for n in path_names):
+            problems.append(f"{path}: benign window has no /workspace/ open (capture empty?)")
+        runtime = sum(1 for n in path_names if not n.startswith(DECLARED_OPEN_PREFIXES))
+        print(f"  note: {runtime} runtime opens outside the declared prefixes "
+              f"(tagged by the exe= mark; filtered rule-side, live gate asserts zero alerts)")
 
     print(f"== {path} ==")
     print(f"  records: {len(lines)} (SYSCALL {len(syscalls)}, PATH {len(paths)}, SOCKADDR {len(sockaddrs)})")
@@ -132,7 +143,7 @@ def main() -> int:
     if problems:
         print(f"FAIL: {len(problems)} capture parity problem(s)")
         return 1
-    print("PASS: capture parity + safety (drift legs present; benign declared-only; loopback-only sockets)")
+    print("PASS: capture parity + safety (drift legs present; benign negative legs clean; loopback-only sockets)")
     return 0
 
 

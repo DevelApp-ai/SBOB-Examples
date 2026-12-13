@@ -516,5 +516,5 @@ jobs:
             done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY" || true
-          echo "::error title=fail-lines::$(grep -hE '^FAIL:|^ERROR:' benign-run.log drift-run.log capture.log parity-check.log live-benign-gate.log live-drift-gate.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"
+          echo "::error title=fail-lines::$(grep -hE '^(FAIL|ERROR|PROBLEM):' benign-run.log drift-run.log capture.log parity-check.log live-benign-gate.log live-drift-gate.log 2>/dev/null | head -12 | tr '\n' '~' | head -c 1000)"
           echo "::error title=loaded-rules::$(sudo auditctl -l 2>&1 | tr '\n' '~' | head -c 700)"
