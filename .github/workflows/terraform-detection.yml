@@ -31,15 +31,16 @@ name: terraform-detection
 # Observer model: same as php-detection — auditd runs ON THE NODE (runner
 # containers cannot hold the audit netlink), the node audit log is bind-mounted
 # read-only into the workload container. Known boundary (php lane delta 7):
-# node-side auditd resolves a container process's exe through the overlay2
-# merged path (/var/lib/docker/overlay2/<id>/merged/...), NOT the in-container
+# node-side auditd resolves a container process's exe through the node-visible
+# rootfs path (overlay2 merged dir or containerd snapshot), NOT the in-container
 # path, so the contract's exe-scoped Mode A rules do not match as-is. This lane
-# maps them: after `docker run` it reads the container's MergedDir via
-# `docker inspect`, generates an overlay2-mapped copy of the transpiled audit
-# fragment (exe=<MergedDir>/... on the Mode A lines), loads it node-side, and
-# strips the MergedDir prefix from the captured windows before replay — the
-# same mapping a production node-side agent performs. On a self-hosted node with
-# the in-container observer the contract paths match directly.
+# maps them: after `docker run` it resolves the rootfs empirically from
+# /proc/<pid>/exe of a container process, generates a rootfs-mapped copy of the
+# transpiled audit fragment (exe=<rootfs>/... on the Mode A lines), loads it
+# node-side, and strips the rootfs prefix from the captured windows before
+# replay — the same mapping a production node-side agent performs. On a
+# self-hosted node with the in-container observer the contract paths match
+# directly.
 #
 # Expected-verdict assertions, never permanently red (TDS §7).
 
@@ -165,16 +166,30 @@ jobs:
             echo "::error title=workload-logs::$(docker logs "$WORKLOAD_CONTAINER" 2>&1 | tail -40 | tr '\n' '~' | head -c 900)"
             exit 1
           fi
-          # node-side view of the container rootfs: exe= in audit records resolves
-          # through this overlay2 merged path (php lane delta 7)
-          MERGED=$(docker inspect -f '{{.GraphDriver.Data.MergedDir}}' "$WORKLOAD_CONTAINER" || true)
-          echo "container MergedDir: $MERGED"
-          if [ -z "$MERGED" ] || [ "$MERGED" = "<no value>" ]; then
-            echo "FAIL: could not resolve container MergedDir"
-            echo "::error title=graphdriver::$(docker inspect "$WORKLOAD_CONTAINER" --format '{{json .GraphDriver}}' 2>&1 | head -c 500)"
+          # node-side view of the container rootfs (php lane delta 7): auditd
+          # records exe= through the node-visible rootfs path (overlay2 merged dir
+          # or containerd snapshot), NOT the in-container path. Resolve it
+          # empirically: /proc/<pid>/exe of a container process IS what audit
+          # records. (docker inspect GraphDriver is null on containerd-store
+          # runners, observed live 2026-12-13.)
+          docker exec -d "$WORKLOAD_CONTAINER" /bin/sleep 120
+          sleep 1
+          ROOTFS=""
+          for d in /proc/[0-9]*; do
+            if [ "$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)" = "sleep 120 " ]; then
+              exe=$(readlink "$d/exe" 2>/dev/null) || continue
+              ROOTFS=${exe%/bin/sleep}
+              break
+            fi
+          done
+          echo "container rootfs (node view): $ROOTFS"
+          if [ -z "$ROOTFS" ] || [ ! -d "$ROOTFS" ]; then
+            echo "FAIL: could not resolve the container rootfs path node-side"
+            echo "::error title=graphdriver::$(docker inspect "$WORKLOAD_CONTAINER" --format '{{json .GraphDriver}}' 2>&1 | head -c 300)"
+            echo "::error title=proc-scan::$(ls -l /proc/[0-9]*/exe 2>/dev/null | grep -c sleep; true)"
             exit 1
           fi
-          printf '%s' "$MERGED" > merged-dir.txt
+          printf '%s' "$ROOTFS" > merged-dir.txt
 
       - name: Load the SBoB audit fragment into the node kernel
         run: |
@@ -182,14 +197,14 @@ jobs:
           # NOTE: auditctl -R returns non-zero if ANY line errors, so do not
           # gate on its rc; gate on the loaded list instead.
           sudo auditctl -R dist/tf/wazuh/audit/sbob/terraform-cli.rules || echo "WARN: auditctl -R reported a failing line (continuing; the loaded-list gate below is authoritative)"
-          # overlay2 mapping (delta 7): same Mode A rules, exe=<MergedDir>/...,
-          # so the containerized terraform + provider plugin events get tagged
-          MERGED=$(cat merged-dir.txt)
-          sed "s|-F exe=/|-F exe=$MERGED/|g" dist/tf/wazuh/audit/sbob/terraform-cli.rules \
-            > dist/tf/wazuh/audit/sbob/terraform-cli-overlay2.rules
-          echo "--- overlay2-mapped fragment (exe= lines) ---"
-          grep -- '-F exe=' dist/tf/wazuh/audit/sbob/terraform-cli-overlay2.rules
-          sudo auditctl -R dist/tf/wazuh/audit/sbob/terraform-cli-overlay2.rules || echo "WARN: overlay2 auditctl -R reported a failing line (continuing)"
+          # rootfs mapping (delta 7): same Mode A rules, exe=<rootfs>/..., so the
+          # containerized terraform + provider plugin events get tagged
+          ROOTFS=$(cat merged-dir.txt)
+          sed "s|-F exe=/|-F exe=$ROOTFS/|g" dist/tf/wazuh/audit/sbob/terraform-cli.rules \
+            > dist/tf/wazuh/audit/sbob/terraform-cli-rootfs.rules
+          echo "--- rootfs-mapped fragment (exe= lines) ---"
+          grep -- '-F exe=' dist/tf/wazuh/audit/sbob/terraform-cli-rootfs.rules
+          sudo auditctl -R dist/tf/wazuh/audit/sbob/terraform-cli-rootfs.rules || echo "WARN: rootfs auditctl -R reported a failing line (continuing)"
           echo "--- loaded rules (node) ---"
           sudo auditctl -l
           # hard gate: the fragment MUST have installed sbob keys
@@ -248,11 +263,11 @@ jobs:
           mkdir -p telemetry-run
           sudo bash scenarios/terraform-provider/harness/capture-window.sh \
             /var/log/audit/audit.log "$b0" "$b1" "$d0" "$d1" telemetry-run 2>&1 | tee capture.log || rc=$?
-          # observer mapping (delta 7): rewrite exe=<MergedDir>/... back to the
+          # observer mapping (delta 7): rewrite exe=<rootfs>/... back to the
           # in-container contract paths so the rule-side CDB comparisons match
-          MERGED=$(cat merged-dir.txt)
-          sudo sed -i "s|$MERGED||g" telemetry-run/benign.audit telemetry-run/drift.audit
-          echo "normalized overlay2 exe paths out of the captured windows"
+          ROOTFS=$(cat merged-dir.txt)
+          sudo sed -i "s|$ROOTFS||g" telemetry-run/benign.audit telemetry-run/drift.audit
+          echo "normalized rootfs exe paths out of the captured windows"
           sudo grep -E "^(type=SYSCALL|type=EXECVE|type=PATH|type=SOCKADDR)" /var/log/audit/audit.log \
             | tail -200 > telemetry-run/audit-tail.log || true
           echo "--- benign window (tail) ---"; tail -20 telemetry-run/benign.audit 2>/dev/null || true
