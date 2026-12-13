@@ -30,17 +30,14 @@ name: terraform-detection
 #
 # Observer model: same as php-detection — auditd runs ON THE NODE (runner
 # containers cannot hold the audit netlink), the node audit log is bind-mounted
-# read-only into the workload container. Known boundary (php lane delta 7):
-# node-side auditd resolves a container process's exe through the node-visible
-# rootfs path (overlay2 merged dir or containerd snapshot), NOT the in-container
-# path, so the contract's exe-scoped Mode A rules do not match as-is. This lane
-# maps them: after `docker run` it resolves the rootfs empirically from
-# /proc/<pid>/exe of a container process, generates a rootfs-mapped copy of the
-# transpiled audit fragment (exe=<rootfs>/... on the Mode A lines), loads it
-# node-side, and strips the rootfs prefix from the captured windows before
-# replay — the same mapping a production node-side agent performs. On a
-# self-hosted node with the in-container observer the contract paths match
-# directly.
+# read-only into the workload container. On these runners node-side auditd
+# records a container process's exe= as the IN-CONTAINER path (verified live
+# 2026-12-13 with a catch-all execve probe: exe="/usr/local/bin/terraform"), so
+# the SBoB audit fragment's Mode A exe-scoped keys cover BOTH exact execs
+# (/usr/local/bin/terraform and the locked provider plugin path) and the plugin
+# process's opens/connects are tagged and visible. The lane re-asserts this
+# shape at runtime and fails loudly if a runner ever resolves exe= through a
+# rootfs/overlay2 prefix (the php lane's delta 7 shape) instead.
 #
 # Expected-verdict assertions, never permanently red (TDS §7).
 
@@ -174,35 +171,24 @@ jobs:
           # NOTE: auditctl -R returns non-zero if ANY line errors, so do not
           # gate on its rc; gate on the loaded list instead.
           sudo auditctl -R dist/tf/wazuh/audit/sbob/terraform-cli.rules || echo "WARN: auditctl -R reported a failing line (continuing; the loaded-list gate below is authoritative)"
-          # rootfs mapping (delta 7): node-side auditd records a container
-          # process's exe= through the node-visible rootfs path (overlay2
-          # merged dir or containerd snapshot), NOT the in-container path.
-          # Discover it from the audit log itself: a temporary catch-all execve
-          # probe, one terraform exec in the container, read back the exe= path
-          # (this IS the path audit records, so the mapping is exact).
+          # exe-shape assertion (php lane delta 7, verified live on these
+          # runners): node-side auditd records a container process's exe= as the
+          # IN-CONTAINER path (e.g. /usr/local/bin/terraform), so the contract
+          # fragment's exe-scoped Mode A rules match directly. A temporary
+          # catch-all execve probe proves the shape at runtime and fails loudly
+          # if the runner ever resolves through a rootfs/overlay2 prefix instead.
           sudo auditctl -a always,exit -F arch=b64 -S execve -k sbob-probe
           docker exec "$WORKLOAD_CONTAINER" /usr/local/bin/terraform version >/dev/null 2>&1 || echo "WARN: terraform version exec rc=$?"
           sleep 3
           echo "::error title=probe-sample::$(sudo grep 'key="sbob-probe"' /var/log/audit/audit.log 2>/dev/null | grep -o 'exe="[^"]*"' | sort -u | grep -i terraform | tail -5 | tr '\n' '~' | head -c 500)"
-          echo "::error title=probe-count::$(sudo grep -c 'key="sbob-probe"' /var/log/audit/audit.log 2>/dev/null || true)"
           TEXE=$(sudo grep 'key="sbob-probe"' /var/log/audit/audit.log 2>/dev/null | grep -o 'exe="[^"]*"' | grep '/usr/local/bin/terraform' | tail -1 | sed 's/^exe="//; s/"$//; s/ (deleted)$//')
-          sudo auditctl -D 2>/dev/null || true
-          ROOTFS=${TEXE%/usr/local/bin/terraform}
+          sudo auditctl -d always,exit -F arch=b64 -S execve -k sbob-probe 2>/dev/null || true
           echo "node-visible terraform exe: $TEXE"
-          echo "container rootfs (node view): $ROOTFS"
-          echo "::error title=rootfs-probe::texe=$TEXE rootfs=$ROOTFS"
-          if [ -z "$ROOTFS" ] || [ "$ROOTFS" = "/" ] || [ "$ROOTFS" = "$TEXE" ]; then
-            echo "FAIL: could not discover the container rootfs from the audit log"
+          if [ "$TEXE" != "/usr/local/bin/terraform" ]; then
+            echo "FAIL: auditd records the container exe as '$TEXE', not the in-container path — the exe-scoped Mode A rules would not tag; adapt the mapping before running"
             exit 1
           fi
-          printf '%s' "$ROOTFS" > merged-dir.txt
-          # the probe's auditctl -D wiped the contract fragment — reload it
-          sudo auditctl -R dist/tf/wazuh/audit/sbob/terraform-cli.rules || echo "WARN: contract reload reported a failing line (continuing)"
-          sed "s|-F exe=/|-F exe=$ROOTFS/|g" dist/tf/wazuh/audit/sbob/terraform-cli.rules \
-            > dist/tf/wazuh/audit/sbob/terraform-cli-rootfs.rules
-          echo "--- rootfs-mapped fragment (exe= lines) ---"
-          grep -- '-F exe=' dist/tf/wazuh/audit/sbob/terraform-cli-rootfs.rules
-          sudo auditctl -R dist/tf/wazuh/audit/sbob/terraform-cli-rootfs.rules || echo "WARN: rootfs auditctl -R reported a failing line (continuing)"
+          echo "OK: exe= is the in-container contract path — Mode A rules tag the containerized workload directly"
           echo "--- loaded rules (node) ---"
           sudo auditctl -l
           # hard gate: the fragment MUST have installed sbob keys
@@ -240,6 +226,7 @@ jobs:
           docker cp /tmp/tfprov/benign/terraform-provider-awsbeta_v1.0.0 "$WORKLOAD_CONTAINER:$MIRROR"
           b0=$(sudo wc -l < /var/log/audit/audit.log)
           docker exec "$WORKLOAD_CONTAINER" bash /opt/harness/run-scenario.sh benign 2>&1 | tee benign-run.log || rc=$?
+          sleep 3   # auditd flush
           b1=$(sudo wc -l < /var/log/audit/audit.log)
 
           # drift: trojanized build published under the SAME version/path
@@ -247,6 +234,7 @@ jobs:
           docker cp /tmp/tfprov/trojanized/terraform-provider-awsbeta_v1.0.0 "$WORKLOAD_CONTAINER:$MIRROR"
           d0=$(sudo wc -l < /var/log/audit/audit.log)
           docker exec "$WORKLOAD_CONTAINER" bash /opt/harness/run-scenario.sh drift 2>&1 | tee drift-run.log || rc=$?
+          sleep 3   # auditd flush
           d1=$(sudo wc -l < /var/log/audit/audit.log)
 
           if [ "$rc" -ne 0 ]; then
@@ -255,17 +243,15 @@ jobs:
             echo "::error title=benign-run-tail::$(tail -15 benign-run.log 2>/dev/null | tr '\n' '~' | head -c 500)"
             echo "::error title=fork-exec-reason::$(sed -n 's/.*fork.exec [^:]*: //p' drift-run.log benign-run.log 2>/dev/null | sort -u | tr '\n' '~' | head -c 200)"
             echo "::error title=plugin-ls::$(docker exec "$WORKLOAD_CONTAINER" ls -la /workspace/.terraform/providers/registry.terraform.io/hashicorp/awsbeta/1.0.0/linux_amd64/ 2>/dev/null | tr '\n' '~' | head -c 400)"
+            echo "::error title=capture-histo::$(grep -h 'histogram' capture.log 2>/dev/null | tr '\n' '~' | head -c 500)"
+            echo "::error title=drift-exes::$(grep -o 'exe="[^"]*"' telemetry-run/drift.audit 2>/dev/null | sort | uniq -c | tr '\n' '~' | head -c 500)"
+            echo "::error title=drift-keys::$(sudo grep -o 'key="sbob-[a-z-]*"' /var/log/audit/audit.log 2>/dev/null | sort | uniq -c | tr '\n' '~' | head -c 400)"
           fi
 
           echo "window bounds: benign=[$b0,$b1] drift=[$d0,$d1]"
           mkdir -p telemetry-run
           sudo bash scenarios/terraform-provider/harness/capture-window.sh \
             /var/log/audit/audit.log "$b0" "$b1" "$d0" "$d1" telemetry-run 2>&1 | tee capture.log || rc=$?
-          # observer mapping (delta 7): rewrite exe=<rootfs>/... back to the
-          # in-container contract paths so the rule-side CDB comparisons match
-          ROOTFS=$(cat merged-dir.txt)
-          sudo sed -i "s|$ROOTFS||g" telemetry-run/benign.audit telemetry-run/drift.audit
-          echo "normalized rootfs exe paths out of the captured windows"
           sudo grep -E "^(type=SYSCALL|type=EXECVE|type=PATH|type=SOCKADDR)" /var/log/audit/audit.log \
             | tail -200 > telemetry-run/audit-tail.log || true
           echo "--- benign window (tail) ---"; tail -20 telemetry-run/benign.audit 2>/dev/null || true
