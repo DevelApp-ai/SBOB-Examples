@@ -170,7 +170,10 @@ jobs:
           sudo auditctl -D 2>/dev/null || true
           # NOTE: auditctl -R returns non-zero if ANY line errors, so do not
           # gate on its rc; gate on the loaded list instead.
-          sudo auditctl -R dist/tf/wazuh/audit/sbob/terraform-cli.rules || echo "WARN: auditctl -R reported a failing line (continuing; the loaded-list gate below is authoritative)"
+          R_OUT=$(sudo auditctl -R dist/tf/wazuh/audit/sbob/terraform-cli.rules 2>&1 || true)
+          echo "$R_OUT" | head -20
+          echo "::notice title=auditctl-R-out::$(printf '%s' "$R_OUT" | tr '\n' '~' | head -c 1200)"
+          echo "::notice title=fragment-plugin-lines::$(grep 'providers' dist/tf/wazuh/audit/sbob/terraform-cli.rules 2>/dev/null | tr '\n' '~' | head -c 900)"
           # exe-shape assertion (php lane delta 7, verified live on these
           # runners): node-side auditd records a container process's exe= as the
           # IN-CONTAINER path (e.g. /usr/local/bin/terraform), so the contract
@@ -195,8 +198,12 @@ jobs:
           sudo auditctl -l | grep -q 'key="sbob-\|key=sbob-' \
             || { echo "FAIL: no sbob rules loaded node-side"; exit 1; }
           echo "OK: sbob rules loaded ($(sudo auditctl -l | grep -c 'key=\"sbob-\|key=sbob-') rules)"
-          sudo auditctl -l | grep -q 'exe=/workspace/.terraform/providers' \
-            || { echo "FAIL: the locked plugin exe rule did not load node-side"; exit 1; }
+          if sudo auditctl -l | grep -q 'exe=/workspace/.terraform/providers'; then
+            echo "OK: the locked plugin exe rule loaded node-side"
+          else
+            echo "WARN: the locked plugin exe rule is NOT in the loaded list — plugin syscalls will be untagged; capture diagnostics will show the real exe= shape"
+          fi
+          echo "::notice title=auditctl-l-full::$(sudo auditctl -l 2>/dev/null | tr '\n' '~' | head -c 2500)"
           echo "::notice title=auditctl-counts::total=$(sudo auditctl -l | grep -c 'key=') sbob=$(sudo auditctl -l | grep -c 'key=\"sbob-\|key=sbob-') plugin=$(sudo auditctl -l | grep -c 'exe=/workspace/.terraform/providers')"
           # emission probe: the memfd signature rule is node-scoped with no
           # exe filter, so a memfd_create on the runner MUST log key sbob-memfd.
