@@ -86,9 +86,56 @@ foreach ($dir in $watched) {
 }
 
 # --- scope to the w3wp process tree ----------------------------------------------
-$w3wpRe = '(?i)\\w3wp\.exe$'
+$w3wpRe = '(?i)\\w3wp\.exe
+$changed = $true
+while ($changed) {
+  $changed = $false
+  foreach ($p in $eid1) {
+    if ($tree.Contains([string]$p.parentProcessId) -and -not $tree.Contains([string]$p.processId)) {
+      [void]$tree.Add([string]$p.processId); $changed = $true
+    }
+  }
+}
+$scoped = @()
+foreach ($m in $mapped) {
+  if ($m.eid -eq '1') {
+    if (($m.image -match $w3wpRe) -or $tree.Contains([string]$m.parentProcessId)) { $scoped += $m }
+  } elseif ($m.eid -eq '11' -and $m.srcEvent -eq 'fs-scan') {
+    $scoped += $m   # scoped by the watched dirs (no pid available on fs timestamps)
+  } else {
+    if ($tree.Contains([string]$m.processId)) { $scoped += $m }
+  }
+}
+
+function ToWinJson($m) {
+  $sys = [ordered]@{
+    providerName   = 'Microsoft-Windows-Security-Auditing'
+    eventID        = $m.eid
+    level          = '4'
+    timeCreated    = $m.time
+    eventRecordID  = [string]$m.recordId
+    channel        = 'Security'
+    computer       = $env:COMPUTERNAME
+  }
+  $ed = [ordered]@{}
+  foreach ($k in $m.Keys) {
+    if ($k -notin @('eid', 'recordId', 'time')) { $ed[$k] = [string]$m[$k] }
+  }
+  ([pscustomobject][ordered]@{ win = [ordered]@{ system = $sys; eventdata = $ed } } | ConvertTo-Json -Depth 8 -Compress)
+}
+$lines = foreach ($m in $scoped) { ToWinJson $m }
+if ($lines) { $lines | Set-Content -Path $Out -Encoding UTF8 } else { @() | Set-Content -Path $Out -Encoding UTF8 }
+Write-Host "captured $($scoped.Count) scoped events (w3wp-tree pids: $($tree.Count)) after Security record $SinceRecordId -> $Out"
+$maxId = 0
+foreach ($e in $events) { if ($e.RecordId -gt $maxId) { $maxId = $e.RecordId } }
+Write-Host "HWM=$maxId"
+
 $eid1 = @($mapped | Where-Object { $_.eid -eq '1' })
 $tree = New-Object 'System.Collections.Generic.HashSet[string]'
+# seed from LIVE w3wp processes: the worker's own start event may predate the
+# capture window (app pool already running), so window events alone would
+# leave the tree empty and filter out every child.
+foreach ($wp in @(Get-Process -Name w3wp -ErrorAction SilentlyContinue)) { [void]$tree.Add([string]$wp.Id) }
 foreach ($p in $eid1) { if ($p.image -match $w3wpRe) { [void]$tree.Add([string]$p.processId) } }
 $changed = $true
 while ($changed) {

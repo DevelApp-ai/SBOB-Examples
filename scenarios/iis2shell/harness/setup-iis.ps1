@@ -59,6 +59,7 @@ while ($true) {
   wevtutil cl Security | Out-Null
   # drop the harness's own verify-connect from the sink log so window 0 starts clean
   if (Test-Path "$lab\telemetry\sink.log") { Clear-Content "$lab\telemetry\sink.log" }
+  (Get-Date).ToUniversalTime().ToString('o') | Set-Content "$lab\telemetry\window0.utc"
 
   Write-Host 'SBOB-DEMO setup complete: 4688 auditing armed, loopback sink up'
 } catch {
