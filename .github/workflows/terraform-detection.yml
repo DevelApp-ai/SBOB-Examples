@@ -318,7 +318,9 @@ jobs:
           # mark keeps matching and the plugin's opens/connects stay tagged.
           docker cp /tmp/tfprov/trojanized/terraform-provider-awsbeta_v1.0.0 "$WORKLOAD_CONTAINER:$MIRROR"
           PLUGIN="/workspace/.terraform/providers/$MIRROR_REL"
-          sudo cat /tmp/tfprov/trojanized/terraform-provider-awsbeta_v1.0.0 > "$PLUGIN"
+          # in-place truncate+write as ROOT (the > redirect would run as the
+          # runner user and fail on the root-owned file); tee keeps the inode
+          cat /tmp/tfprov/trojanized/terraform-provider-awsbeta_v1.0.0 | sudo tee "$PLUGIN" >/dev/null
           sudo chmod 0755 "$PLUGIN"
           echo "installed plugin overwritten in place: $(sudo stat -c 'dev:ino=%d:%i' "$PLUGIN")"
           echo "::notice title=drift-plugin-stat::$(sudo stat -c '%d:%i %s bytes' "$PLUGIN" 2>/dev/null)"
