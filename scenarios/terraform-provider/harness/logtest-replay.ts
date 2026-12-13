@@ -1,28 +1,31 @@
 #!/usr/bin/env node
 // ---------------------------------------------------------------------------
-// SBOB-EXAMPLES DEMO WATERMARK — scenario F harness: LIVE-telemetry replay.
+// SBOB-EXAMPLES DEMO WATERMARK — scenario F (terraform-provider) harness: LIVE-telemetry replay.
 //
-// Replays the harness-captured auditd windows (scenarios/terraform-provider/
-// telemetry capture, see harness/run-scenario.sh) through the Wazuh server
-// logtest API (PUT /logtest, session tokens reused so firedtimes
-// accumulate) — the same API surface and assertion semantics as
-// scenarios/php2shell/harness/logtest-replay.ts (vendored from the proven
-// scenario B lane; Software-Bill-of-Behavior's scripts/logtest-api.ts is the
-// recorded-corpus sibling). File-driven so LIVE captures replay with the same
-// semantics:
+// Replays the harness-captured auditd windows (scenarios/terraform-provider/telemetry
+// capture, see harness/run-scenario.sh + capture-window.sh) through the Wazuh server logtest
+// API (PUT /logtest, session tokens reused so firedtimes accumulate), the
+// same API surface Software-Bill-of-Behavior's scripts/logtest-api.ts uses
+// for the recorded corpora. That script is --target-driven with corpus paths
+// fixed inside the SBoB repo; this vendored variant is file-driven so the
+// LIVE captures can be replayed with the same assertion semantics:
 //
 //   benign mode: replay the window `--repeats` times in ONE session and
-//     assert ZERO alerts (level-0 base-chain matches are fine; sustained
-//     children must stay silent too — they chain from drift rules that
-//     benign lines can never match).
+//     assert ZERO alerts (level-0 base-chain matches are fine, and the
+//     sustained children must stay silent too — they chain from drift
+//     rules that benign lines can never match). An EMPTY window is the
+//     honest node-side-observer shape (delta 7 shape: only the
+//     exe-scoped Mode A keys (terraform binary + locked plugin path) emit; everything
+//     else is untagged) and passes vacuously: there is nothing that could fire.
 //   drift mode: replay the window once and assert every --expect rule id
-//     fired and every --expect-absent rule id did NOT (the 100211-precedent
-//     absence: the provider plugin's exec is declared, so exec drift must
-//     stay silent); then replay `--repeats` times in ONE session and assert
-//     every --expect-sustained frequency child fired (8/120s).
+//     fired and every --expect-absent rule id did NOT (the scenario A 100211 precedent: the provider plugin's exec path is
+//     DECLARED, so exec drift 100711 must stay absent; the stealer's legs are
+//     the undeclared credential opens 100721 + the sink connect 100730); then replay it `--repeats` times in ONE session and
+//     assert every --expect-sustained frequency child fired (8/120s)
 //
 // Exit codes: 0 = pass, 1 = detection assertion failed, 2 = usage/transport.
-// Zero dependencies, Node >= 22 (type stripping).
+// Zero dependencies, Node >= 22 (type stripping), mirroring the proven
+// transport/parsing logic of scripts/logtest-api.ts at the pinned SBoB SHA.
 //
 // Usage:
 //   node logtest-replay.ts --api https://localhost:55000 --pass wazuh \
@@ -62,7 +65,7 @@ function dataOf(resp: unknown): Record<string, unknown> {
 // rule record from data.rule, data.alert.rule, or data.output.rule — the
 // 4.14 session reply nests the matched rule under `output` as an OBJECT
 // (reply shape replica-verified on wazuh-manager 4.14.6:
-//  {data:{alert:true, codemsg:0, output:{decoder, data, rule:{id:"100163"...}}}});
+//  {data:{alert:true, codemsg:0, output:{decoder, data, rule:{id:"100721"...}}}});
 // the array-of-strings fallback in extractRuleId only covers the CLI text
 // spelling, which the API session reply does not use — without this branch
 // every structured reply extracts as "no rule fired" and drift assertions
@@ -171,11 +174,11 @@ async function putLog(
   // (same shape as the pinned SBoB repo's scripts/logtest-api.ts — the old
   // {log} payload is rejected with HTTP 400 "RequestBody is required").
   // The captured windows are auditd syslog-format lines, so log_format is
-  // "syslog" like the recorded php corpora.
+  // "syslog" like the recorded scenario corpora.
   const payload =
     sessionToken === null
-      ? { event: log, log_format: "syslog", location: "sbob-php2shell-live" }
-      : { event: log, log_format: "syslog", location: "sbob-php2shell-live", token: sessionToken };
+      ? { event: log, log_format: "syslog", location: "sbob-terraform-provider-live" }
+      : { event: log, log_format: "syslog", location: "sbob-terraform-provider-live", token: sessionToken };
   // explicit Content-Length (SBoB PR #45): node otherwise sends
   // Transfer-Encoding: chunked on a reused keep-alive socket, which the
   // 4.14 API rejects with HTTP 400 "RequestBody is required"
@@ -306,7 +309,7 @@ async function main(): Promise<number> {
     console.error(`usage error: ${e instanceof Error ? e.message : String(e)}`);
     console.error(
       "usage: node logtest-replay.ts --api https://host:55000 --pass <secret> --file <window.audit> \\" +
-        "\n       --mode benign|drift [--expect 100721,...] [--expect-absent 100711,...] [--expect-sustained 100722,...] [--repeats 8]",
+        "\n       --mode benign|drift [--expect 100721,100730] [--expect-absent 100711,...] [--expect-sustained 100722,...] [--repeats 8]",
     );
     return 2;
   }
@@ -318,7 +321,7 @@ async function main(): Promise<number> {
       // cannot tag the containerized workload, so the benign declared
       // behavior produces no sbob-tagged events. Nothing to replay, nothing
       // can fire; benign silence on tagged content is proven by the
-      // recorded corpus (leg 1, scripts/logtest-api.ts --target php).
+      // recorded corpus (leg 1, scripts/logtest-api.ts).
       console.log(
         `OK (vacuous): ${cfg.file} carries no sbob-tagged events (node-side observer mode, delta 7) — ` +
           "nothing can fire; benign silence on tagged content is proven by the recorded corpus (leg 1)",
@@ -379,8 +382,8 @@ async function main(): Promise<number> {
   for (const id of cfg.expect) console.log(`OK: rule ${id} fired on live telemetry`);
 
   // the recorded gap: rule ids that MUST NOT fire on this live window
-  // (delta 7: exe-scoped rules cannot tag the containerized workload
-  // node-side; their legs are proven on the recorded corpus, leg 1)
+  // (scenario A 100211 precedent: the plugin exec path is declared, so exec drift
+  // must NOT fire on the live window)
   const firedAbsent = cfg.expectAbsent.filter((id) => seen.has(id));
   if (firedAbsent.length > 0) {
     console.error(
