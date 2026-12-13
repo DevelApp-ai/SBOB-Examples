@@ -1,5 +1,4 @@
 # capture-live.ps1 - export a window of the lab's NATIVE telemetry as
-$w3wpRe = '(?i)w3wp[.]exe'
 # {"win": {...}} JSONL in the Sysmon EID 1/3/11 shape the windows rules read.
 #
 # Process-isolated containers cannot load the Sysmon driver, so the live lane
@@ -86,6 +85,7 @@ foreach ($dir in $watched) {
     }
 }
 
+$w3wpRe = '(?i)w3wp[.]exe'
 $eid1 = @($mapped | Where-Object { $_.eid -eq '1' })
 $tree = New-Object 'System.Collections.Generic.HashSet[string]'
 # seed from LIVE w3wp processes: the worker's own start event may predate the
