@@ -174,10 +174,10 @@ jobs:
           CPID=$(docker inspect -f '{{.State.Pid}}' "$WORKLOAD_CONTAINER")
           ROOTFS=$(sudo readlink "/proc/$CPID/root" || true)
           echo "container init pid=$CPID rootfs (node view): $ROOTFS"
-          if [ -z "$ROOTFS" ] || [ ! -e "$ROOTFS/usr/local/bin/terraform" ]; then
+          echo "::error title=rootfs-probe::pid=$CPID rootfs=$ROOTFS tf=$(sudo test -e "$ROOTFS/usr/local/bin/terraform" && echo yes || echo no)"
+          if [ -z "$ROOTFS" ] || ! sudo test -e "$ROOTFS/usr/local/bin/terraform"; then
             echo "FAIL: could not resolve the container rootfs path node-side"
             echo "::error title=graphdriver::$(docker inspect "$WORKLOAD_CONTAINER" --format '{{json .GraphDriver}}' 2>&1 | head -c 300)"
-            echo "::error title=cpid::$(docker inspect -f '{{.State.Pid}} {{.State.Status}}' "$WORKLOAD_CONTAINER" 2>&1 | head -c 200)"
             exit 1
           fi
           printf '%s' "$ROOTFS" > merged-dir.txt
