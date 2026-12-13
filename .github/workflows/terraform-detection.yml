@@ -168,16 +168,27 @@ jobs:
           fi
           # node-side view of the container rootfs (php lane delta 7): auditd
           # records exe= through the node-visible rootfs path (overlay2 merged dir
-          # or containerd snapshot), NOT the in-container path. Resolve it via
-          # /proc/<container-init-pid>/root (docker inspect GraphDriver is null
-          # on containerd-store runners, observed live 2026-12-13).
-          CPID=$(docker inspect -f '{{.State.Pid}}' "$WORKLOAD_CONTAINER")
-          ROOTFS=$(sudo readlink "/proc/$CPID/root" || true)
-          echo "container init pid=$CPID rootfs (node view): $ROOTFS"
-          echo "::error title=rootfs-probe::pid=$CPID rootfs=$ROOTFS tf=$(sudo test -e "$ROOTFS/usr/local/bin/terraform" && echo yes || echo no)"
-          if [ -z "$ROOTFS" ] || ! sudo test -e "$ROOTFS/usr/local/bin/terraform"; then
+          # or containerd snapshot), NOT the in-container path. Resolve it
+          # empirically: start a sleep in the container and readlink its
+          # /proc/<pid>/exe with sudo (root-owned proc needs root; docker
+          # inspect State.Pid/GraphDriver are unreliable on containerd-store
+          # runners, observed live 2026-12-13).
+          docker exec -d "$WORKLOAD_CONTAINER" /bin/sleep 120 || true
+          sleep 1
+          ROOTFS=""
+          for d in /proc/[0-9]*; do
+            cmd=$(sudo tr '\0' ' ' < "$d/cmdline" 2>/dev/null || true)
+            [ "$cmd" = "sleep 120 " ] || continue
+            exe=$(sudo readlink "$d/exe" 2>/dev/null || true)
+            case "$exe" in
+              */bin/sleep) ROOTFS=${exe%/bin/sleep} ;;
+            esac
+            [ -n "$ROOTFS" ] && break
+          done
+          echo "container rootfs (node view): $ROOTFS"
+          echo "::error title=rootfs-probe::rootfs=$ROOTFS tf=$(sudo test -e "$ROOTFS/usr/local/bin/terraform" && echo yes || echo no)"
+          if [ -z "$ROOTFS" ] || [ "$ROOTFS" = "/" ] || ! sudo test -e "$ROOTFS/usr/local/bin/terraform"; then
             echo "FAIL: could not resolve the container rootfs path node-side"
-            echo "::error title=graphdriver::$(docker inspect "$WORKLOAD_CONTAINER" --format '{{json .GraphDriver}}' 2>&1 | head -c 300)"
             exit 1
           fi
           printf '%s' "$ROOTFS" > merged-dir.txt
