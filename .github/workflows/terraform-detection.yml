@@ -210,6 +210,8 @@ jobs:
             echo "::error title=zip-shas::$(sha256sum /tmp/tfzip/benign.zip /tmp/tfzip/trojanized.zip 2>/dev/null | tr '\n' '~' | head -c 500)"
             echo "::error title=drift-run-tail::$(tail -30 drift-run.log 2>/dev/null | tr '\n' '~' | head -c 900)"
             echo "::error title=benign-run-tail::$(tail -15 benign-run.log 2>/dev/null | tr '\n' '~' | head -c 500)"
+            echo "::error title=fork-exec-reason::$(sed -n 's/.*fork.exec [^:]*: //p' drift-run.log benign-run.log 2>/dev/null | sort -u | tr '\n' '~' | head -c 200)"
+            echo "::error title=plugin-ls::$(docker exec "$WORKLOAD_CONTAINER" ls -la /workspace/.terraform/providers/registry.terraform.io/hashicorp/awsbeta/1.0.0/linux_amd64/ 2>/dev/null | tr '\n' '~' | head -c 400)"
           fi
 
           echo "window bounds: benign=[$b0,$b1] drift=[$d0,$d1]"

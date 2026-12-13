@@ -35,7 +35,13 @@ echo "[harness] mode=$MODE: terraform init (filesystem mirror, zero network)"
 /usr/local/bin/terraform init -input=false -no-color
 
 echo "[harness] mode=$MODE: terraform apply (starts the provider plugin)"
-/usr/local/bin/terraform apply -auto-approve -input=false -no-color || true
+/usr/local/bin/terraform apply -auto-approve -input=false -no-color || echo "[harness] WARN: apply rc=$? (continuing to sink checks)"
+
+# plugin probe: proves the installed binary is present and executable
+PLUGIN=/workspace/.terraform/providers/registry.terraform.io/hashicorp/awsbeta/1.0.0/linux_amd64/terraform-provider-awsbeta_v1.0.0
+echo "[harness] plugin probe: $(ls -la "$PLUGIN" 2>&1 || echo MISSING)"
+echo "[harness] direct plugin run (go-plugin handshake complaint expected if executable):"
+"$PLUGIN" 2>&1 | head -3 || echo "[harness] direct plugin run failed rc=$?"
 
 echo "[harness] mode=$MODE: run complete"
 
