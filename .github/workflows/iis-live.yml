@@ -126,7 +126,7 @@ jobs:
           docker logs --tail 40 "$env:IIS_CONTAINER" || true
           exit 1
 
-      - name: Set up Sysmon + loopback sink (post-restart)
+      - name: Arm native auditing (4688/4663) + loopback sink (post-restart)
         run: |
           docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\setup-iis.ps1 2>&1 | tee setup-iis.log
           if (-not (Select-String -Path setup-iis.log -Pattern 'setup complete' -Quiet)) {
@@ -136,7 +136,7 @@ jobs:
             exit 1
           }
 
-      - name: Benign leg + capture the benign Sysmon window
+      - name: Benign leg + capture the benign native-telemetry window
         run: |
           docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\run-behaviors.ps1 -Mode benign 2>&1 | tee benign-leg.log
           docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\capture-sysmon.ps1 -SinceRecordId 0 -Out C:\sbob-lab\telemetry\iis-live-benign.win.jsonl 2>&1 | tee capture-benign.log

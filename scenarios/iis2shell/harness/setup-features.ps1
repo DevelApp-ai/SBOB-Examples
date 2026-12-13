@@ -41,4 +41,8 @@ $d = Get-ChildItem 'C:\Windows\WinSxS' -Directory -ErrorAction SilentlyContinue 
   Sort-Object Name | Select-Object -First 1
 Write-Host "WinSxS webadmin component: $($d.Name)"
 
+# staging fixture served by the lab site so the b4 certutil staging leg can
+# actually fetch over loopback (certutil -urlcache -f http://127.0.0.1/stage.dll)
+[System.IO.File]::WriteAllBytes("$wwwroot\stage.dll", [System.Text.Encoding]::ASCII.GetBytes('SBOB-DEMO staging fixture, loopback-only'))
+
 Write-Host 'SBOB-DEMO features staged (container restart applies the feature state)'

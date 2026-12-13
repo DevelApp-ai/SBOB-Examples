@@ -1,35 +1,64 @@
 # setup-iis.ps1 — phase 2 of the iis2shell lab setup (scenario E, M13, issue #35):
-# install Sysmon (pinned curated config) + start the loopback-only sink.
-# Runs AFTER the lab container restart (feature state applied). Run via docker exec.
-# SBOB-DEMO: lab-only, disposable container, loopback-only.
+# enable native security auditing (process creation 4688 + audited file writes
+# 4663) and start the loopback-only sink. Runs AFTER the lab container restart.
+#
+# WHY NOT SYSMON: process-isolated Windows containers cannot load the Sysmon
+# kernel driver (Sysmon64 -i fails with "service installation failed"), and
+# GitHub-hosted runners do not support Hyper-V isolation. The live lane
+# therefore reconstructs the Sysmon EID 1/11/3 win-event shapes from the
+# native Security log (4688/4663) plus the sink's own accept log — see
+# capture-live.ps1, which records provenance (eventdata.srcEvent) per event.
+#
+# SBOB-DEMO: lab-only, disposable container, loopback-only. Run via docker exec.
 $ErrorActionPreference = 'Stop'
 $lab = 'C:\sbob-lab'
 
 try {
-  Write-Host '=== phase: sysmon ==='
-  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
-  $sysmonZip = "$lab\Sysmon.zip"
-  Invoke-WebRequest -Uri 'https://download.sysinternals.com/files/Sysmon.zip' -OutFile $sysmonZip -UseBasicParsing
-  $sz = (Get-Item $sysmonZip).Length
-  Write-Host "Sysmon.zip downloaded: $sz bytes"
-  if ($sz -lt 100000) { throw "Sysmon.zip suspiciously small ($sz bytes)" }
-  Expand-Archive -Path $sysmonZip -DestinationPath "$lab\sysmon" -Force
-  Copy-Item "$lab\harness\sysmon-config.xml" "$lab\sysmon-config.xml" -ErrorAction SilentlyContinue
-  $sysmonExe = (Get-ChildItem "$lab\sysmon" -Filter 'Sysmon64.exe' -Recurse | Select-Object -First 1).FullName
-  & $sysmonExe -accepteula -i "$lab\sysmon-config.xml" | Out-Null
-  Start-Sleep -Seconds 3
-  $svc = Get-Service Sysmon64 -ErrorAction SilentlyContinue
-  if ($svc -and $svc.Status -ne 'Running') { Start-Service Sysmon64 -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }
-  $st2 = (Get-Service Sysmon64 -ErrorAction SilentlyContinue).Status
-  Write-Host "Sysmon64 status: $st2"
-  if ($st2 -ne 'Running') { throw "Sysmon64 not Running (status=$st2)" }
+  Write-Host '=== phase: audit-policy ==='
+  # process creation with command line + audited file-system writes
+  auditpol /set /subcategory:"Process Creation" /success:enable | Out-Null
+  auditpol /set /subcategory:"File System" /success:enable | Out-Null
+  New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit\ProcessCreation' -Force | Out-Null
+  Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit\ProcessCreation' -Name 'IncludeCommandLine' -Value 1 -Type DWord
+  Write-Host 'auditpol + IncludeCommandLine=1 set'
+
+  Write-Host '=== phase: sacl-watched-dirs ==='
+  # audit Everyone write-style access (success) on the dirs where drift writes
+  # land: C:\Windows\Temp (staging), C:\inetpub (wwwroot webshell), and the
+  # .NET compilation cache (benign, declared — captured to prove it stays silent)
+  foreach ($path in @('C:\Windows\Temp', 'C:\inetpub', 'C:\Windows\Microsoft.NET\Framework64')) {
+    if (-not (Test-Path $path)) { continue }
+    $acl = Get-Acl -Path $path -Audit
+    $rule = New-Object System.Security.AccessControl.FileSystemAuditRule(
+      'Everyone', 'CreateFiles,WriteData,AppendData', 'ContainerInherit,ObjectInherit', 'None', 'Success')
+    $acl.SetAuditRule($rule)
+    Set-Acl -Path $path -AuditObject $acl
+    Write-Host "SACL (write-audit, inherit) set on $path"
+  }
 
   Write-Host '=== phase: loopback-sink ==='
+  New-Item -ItemType Directory -Force -Path "$lab\telemetry" | Out-Null
   $sinkScript = @'
 $ErrorActionPreference = 'Continue'
+$log = 'C:\sbob-lab\telemetry\sink.log'
 $l = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 8443)
 $l.Start()
-while ($true) { $c = $l.AcceptTcpClient(); $s = $c.GetStream(); $r = New-Object System.IO.StreamReader($s); $line = $r.ReadLine(); $w = New-Object System.IO.StreamWriter($s); $w.WriteLine('SBOB-DEMO sink receipt'); $w.Flush(); $c.Close() }
+while ($true) {
+  $c = $l.AcceptTcpClient()
+  $remote = $c.Client.RemoteEndPoint
+  $owner = $null; $ownerPath = $null
+  try {
+    $conn = Get-NetTCPConnection -RemoteAddress 127.0.0.1 -RemotePort 8443 -State Established -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($conn) { $owner = $conn.OwningProcess; $p = Get-Process -Id $owner -ErrorAction SilentlyContinue; if ($p) { $ownerPath = $p.Path } }
+  } catch {}
+  $rec = [ordered]@{ time = (Get-Date).ToUniversalTime().ToString('o'); destinationIp = $remote.Address.ToString(); destinationPort = 8443; processId = $owner; image = $ownerPath }
+  ([pscustomobject]$rec | ConvertTo-Json -Compress) | Add-Content -Path $log -Encoding UTF8
+  try {
+    $s = $c.GetStream(); $r = New-Object System.IO.StreamReader($s); $null = $r.ReadLine()
+    $w = New-Object System.IO.StreamWriter($s); $w.WriteLine('SBOB-DEMO sink receipt'); $w.Flush()
+  } catch {}
+  $c.Close()
+}
 '@
   $sinkScript | Set-Content -Path "$lab\sink.ps1" -Encoding UTF8
   Start-Process -FilePath "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $lab\sink.ps1" -WindowStyle Hidden
@@ -39,15 +68,18 @@ while ($true) { $c = $l.AcceptTcpClient(); $s = $c.GetStream(); $r = New-Object 
   Write-Host "loopback sink on 127.0.0.1:8443 up: $ok"
   if (-not $ok) { throw 'loopback sink did not come up on 127.0.0.1:8443' }
 
-  Write-Host '=== phase: clear-sysmon-log ==='
-  wevtutil cl Microsoft-Windows-Sysmon/Operational | Out-Null
+  Write-Host '=== phase: clear-security-log ==='
+  wevtutil cl Security | Out-Null
+  # drop the harness's own verify-connect from the sink log so window 0 starts clean
+  if (Test-Path "$lab\telemetry\sink.log") { Clear-Content "$lab\telemetry\sink.log" }
 
-  Write-Host 'SBOB-DEMO setup complete: Sysmon running, loopback sink up'
+  Write-Host 'SBOB-DEMO setup complete: native auditing (4688/4663) armed, loopback sink up'
 } catch {
   Write-Host "SETUP-FAILED: $($_.Exception.Message)"
   Write-Host '--- diagnostics ---'
-  try { Get-Service Sysmon64 -ErrorAction SilentlyContinue | Out-String | Write-Host } catch {}
+  try { auditpol /get /subcategory:"Process Creation" | Out-String | Write-Host } catch {}
+  try { auditpol /get /subcategory:"File System" | Out-String | Write-Host } catch {}
+  try { Get-Acl -Path 'C:\Windows\Temp' -Audit | Select-Object -ExpandProperty Audit | Out-String | Write-Host } catch {}
   try { Get-ChildItem $lab -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "lab: $($_.Name)" } } catch {}
-  try { Get-WinEvent -LogName Microsoft-Windows-Sysmon/Operational -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "sysmon ev: $($_.Id)" } } catch {}
   exit 1
 }
