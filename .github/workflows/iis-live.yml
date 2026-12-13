@@ -67,7 +67,14 @@ jobs:
 
       - name: Pull the pre-patch (2026-11-10) IIS lab image, record + enforce digest
         run: |
-          docker pull "$env:IIS_IMAGE"
+          $pulled = $false
+          for ($a = 1; $a -le 4; $a++) {
+            docker pull "$env:IIS_IMAGE"
+            if ($LASTEXITCODE -eq 0) { $pulled = $true; break }
+            Write-Host "docker pull attempt $a failed (exit $LASTEXITCODE); backoff and retry"
+            Start-Sleep -Seconds (15 * $a)
+          }
+          if (-not $pulled) { Write-Host "::error::docker pull failed after 4 attempts"; exit 1 }
           $dig = (docker image inspect "$env:IIS_IMAGE" --format '{{index .RepoDigests 0}}') -replace '.*@', ''
           Write-Host "resolved repo digest: $dig"
           Write-Host "::notice title=iis-lab-image::resolved $env:IIS_IMAGE = $dig"
