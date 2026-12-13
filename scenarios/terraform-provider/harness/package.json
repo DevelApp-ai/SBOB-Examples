@@ -2,6 +2,6 @@
   "type": "module",
   "name": "sbob-examples-terraform-provider-harness",
   "private": true,
-  "comment": "SBOB-EXAMPLES DEMO WATERMARK — scenario F (terraform-provider) harness scripts. type:module so Node >=22 (type stripping) runs harness/logtest-replay.ts as ESM, mirroring the Software-Bill-of-Behavior repo convention for its scripts/*.ts. No dependencies, nothing is installed."
+  "comment": "SBOB-EXAMPLES DEMO WATERMARK — scenario F harness scripts. type:module so Node >=22 (type stripping) runs harness/logtest-replay.ts as ESM, mirroring the Software-Bill-of-Behavior repo convention for its scripts/*.ts. No dependencies, nothing is installed."
 }
 
