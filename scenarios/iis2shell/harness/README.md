@@ -32,6 +32,17 @@ recorded in the `sbobs/workload/iis-w3wp.yaml` contract).
   proven replay shape of `telemetry/*.win.jsonl`, replayed by
   SBoB `scripts/logtest-win-replay.py` with `log_format=json`).
 
+## Lab determinism notes
+
+- The probe encodes the request path exactly like the public PoC
+  (dinosn/CVE-2026-142748): raw ASCII punctuation in the path (the smuggled
+  colon included), only space/#/%/</> percent-encoded, curly quotes and U+2028
+  as %XX UTF-8. Over-encoding breaks the cookieless stale-pointer Request.Path
+  collapse and the server answers 400 before compiling anything.
+- setup-features.ps1 drops a web.config into the lab wwwroot pinning
+  httpRuntime targetFramework="4.5.2" so legacy path handling (the vulnerable
+  normalization) is deterministically ON in the lab container.
+
 ## Safety boundary (TDS §4 hard rules — enforced, not just stated)
 
 1. The exploit probe targets `http://127.0.0.1/` only; the script refuses any

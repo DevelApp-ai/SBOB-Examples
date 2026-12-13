@@ -34,6 +34,21 @@ New-Item -ItemType Directory -Force -Path $wwwroot | Out-Null
 <html><body><h1>sbob-lab iis2shell default site</h1><p>OK</p></body></html>
 '@ | Set-Content -Path "$wwwroot\Default.aspx" -Encoding UTF8
 
+# Pin the lab site to a pre-4.6.2 target framework so LEGACY PATH HANDLING stays
+# ON - the vulnerable path normalization NemesIIS relies on (stock default
+# sites target pre-4.6.2 as well; >= 4.6.2 disables it and the request dies
+# with 400 "potentially dangerous Request.Path"). SBOB-DEMO lab fixture in the
+# disposable container only.
+@'
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <system.web>
+    <httpRuntime targetFramework="4.5.2" />
+    <compilation debug="false" />
+  </system.web>
+</configuration>
+'@ | Set-Content -Path "$wwwroot\web.config" -Encoding UTF8
+
 # the WinSxS ASP.NET WebAdmin component the exploit vehicle needs (informational;
 # probe-nemesiis.ps1 resolves the exact dir at runtime).
 $d = Get-ChildItem 'C:\Windows\WinSxS' -Directory -ErrorAction SilentlyContinue |

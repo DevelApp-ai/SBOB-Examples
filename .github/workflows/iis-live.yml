@@ -361,6 +361,31 @@ jobs:
           docker cp live-in/live-telemetry/iis-live-benign.win.jsonl "$WAZUH_CONTAINER:/tmp/iis-live-benign.win.jsonl"
           docker cp live-in/live-telemetry/iis-live-drift.win.jsonl "$WAZUH_CONTAINER:/tmp/iis-live-drift.win.jsonl"
 
+      - name: "Safety gate — captured telemetry is loopback-only (TDS Sec. 4)"
+        run: |
+          python3 - <<'PYEOF'
+          import json, sys
+          bad = []
+          for f in ("live-in/live-telemetry/iis-live-benign.win.jsonl", "live-in/live-telemetry/iis-live-drift.win.jsonl"):
+              for i, line in enumerate(open(f, encoding="utf-8"), 1):
+                  line = line.strip()
+                  if not line:
+                      continue
+                  try:
+                      ev = json.loads(line)
+                  except Exception as e:
+                      bad.append(f + ":" + str(i) + " unparseable: " + str(e)); continue
+                  ed = (ev.get("win") or {}).get("eventdata") or {}
+                  ip = ed.get("destinationIp")
+                  if ip and ip not in ("127.0.0.1", "::1"):
+                      bad.append(f + ":" + str(i) + " non-loopback destinationIp=" + ip)
+          if bad:
+              print("FAIL: non-loopback indicators in captured telemetry")
+              for b in bad: print("  " + b)
+              sys.exit(1)
+          print("OK: captured live telemetry is loopback-only (TDS Sec. 4)")
+          PYEOF
+
       - name: "Live gate — benign window silent (no drift rule ids)"
         run: |
           set -o pipefail
