@@ -40,9 +40,12 @@ echo "[capture] drift key histogram:  $(grep -o 'key="sbob-[a-z0-9-]*"' "$OUT/dr
 
 fail=0
 # TDS §4 hard safety assertion: every SOCKADDR in BOTH windows must be
-# loopback (…7F000001). Zero non-loopback sockets, ever.
+# loopback. saddr hex layout: chars [1:4] family, [5:8] port, [9:16] IPv4
+# address in network order; the record is padded to 16 bytes, so compare the
+# ADDR BYTES at [9:16], not the string tail (the zero padding made a real
+# 127.0.0.1 sink connect look non-loopback on the first run).
 for f in "$OUT/benign.audit" "$OUT/drift.audit"; do
-  bad=$(grep -o 'saddr=[0-9A-F]*' "$f" | grep -v '7F000001$' || true)
+  bad=$(grep -o 'saddr=[0-9A-Fa-f]*' "$f" | awk '{ s = substr($0, 7); if (substr(s, 9, 8) != "7F000001") print }' || true)
   if [ -n "$bad" ]; then
     echo "FAIL: non-loopback socket address in $f: $bad"
     fail=1
