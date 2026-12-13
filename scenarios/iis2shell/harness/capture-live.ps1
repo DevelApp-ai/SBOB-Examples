@@ -1,4 +1,4 @@
-# capture-live.ps1 — export a window of the lab's NATIVE telemetry as
+# capture-live.ps1 - export a window of the lab's NATIVE telemetry as
 # {"win": {...}} JSONL in the Sysmon EID 1/3/11 shape the windows rules read.
 #
 # Process-isolated containers cannot load the Sysmon driver, so the live lane

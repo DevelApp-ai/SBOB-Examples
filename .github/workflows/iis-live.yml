@@ -172,7 +172,8 @@ jobs:
           $since = (Get-Date).ToUniversalTime().ToString("o")
           Write-Host "drift window starts after Security record $hwm / sink line $sinkHwm / fs time $since"
           docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\run-behaviors.ps1 -Mode drift 2>&1 | tee drift-legs.log
-          if (-not (Select-String -Path drift-legs.log -Pattern 'drift legs complete' -Quiet)) {
+          $driftEc = $LASTEXITCODE
+          if ($driftEc -ne 0 -or -not (Select-String -Path drift-legs.log -Pattern '^SBOB-DEMO drift legs complete' -Quiet)) {
             Write-Host "::error::drift legs did not complete (or a non-loopback socket was seen)"
             Get-Content drift-legs.log -Tail 80 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "::error::drift-legs: $_" }
             exit 1

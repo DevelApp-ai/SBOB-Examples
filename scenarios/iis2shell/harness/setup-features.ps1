@@ -1,4 +1,4 @@
-# setup-features.ps1 — phase 1 of the iis2shell lab setup (scenario E, M13, issue #35):
+# setup-features.ps1 - phase 1 of the iis2shell lab setup (scenario E, M13, issue #35):
 # enable classic ASP.NET on .NET Framework via DISM and stage the default probe page.
 # Runs BEFORE the container restart; the workflow restarts the lab container
 # afterwards so the DISM feature state is applied, then runs setup-iis.ps1
@@ -25,7 +25,7 @@ if (-not $criticalOk) { Write-Host 'SETUP-FEATURES-FAILED: IIS-ASPNET45 did not 
 $st = (cmd /c "dism /online /get-featureinfo /featurename:IIS-ASPNET45 2>&1" | Out-String)
 Write-Host ("IIS-ASPNET45 state: " + ($st.Trim() -replace '\s+', ' '))
 
-# default site probe page (classic .aspx — the dynamic-compilation target).
+# default site probe page (classic .aspx - the dynamic-compilation target).
 $wwwroot = 'C:\inetpub\wwwroot'
 New-Item -ItemType Directory -Force -Path $wwwroot | Out-Null
 @'

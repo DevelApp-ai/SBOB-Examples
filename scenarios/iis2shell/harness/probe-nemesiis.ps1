@@ -1,4 +1,4 @@
-# probe-nemesiis.ps1 — DE-FANGED NemesIIS (CVE-2026-142748) probe, scenario E (issue #35).
+# probe-nemesiis.ps1 - DE-FANGED NemesIIS (CVE-2026-142748) probe, scenario E (issue #35).
 # SBOB-DEMO: replays the public PoC REQUEST SHAPE (dinosn/CVE-2026-142748 poc.py,
 # the shape Huntress saw in the wild): a single GET whose URL path breaks out of
 # the unescaped #ExternalSource("<path>",1) filename in the VB.NET that ASP.NET
@@ -8,7 +8,7 @@
 # compiled as VB.NET, and the injected Shared Sub New runs inside w3wp.exe.
 # This probe targets ONLY http://127.0.0.1/ in the disposable lab container and
 # injects a watermarked per-leg payload stub (loopback/local only).
-# HARD RULE (TDS §4): any non-loopback target or non-loopback socket fails the run.
+# HARD RULE (TDS Sec. 4): any non-loopback target or non-loopback socket fails the run.
 param(
   [Parameter(Mandatory = $true)][ValidateSet('b1-shell', 'b2-webshell', 'b3-c2', 'b4-staging')]
   [string]$Leg,
@@ -19,7 +19,7 @@ $lab = 'C:\sbob-lab'
 
 # --- safety gate 1: loopback-only target -------------------------------------
 $m = [regex]::Match($Target, '^http://127\.0\.0\.1(?::(\d+))?/$')
-if (-not $m.Success) { throw "SAFETY (TDS §4): exploit probe refused non-loopback target '$Target'" }
+if (-not $m.Success) { throw "SAFETY (TDS Sec. 4): exploit probe refused non-loopback target '$Target'" }
 $port = if ($m.Groups[1].Success) { [int]$m.Groups[1].Value } else { 80 }
 
 # --- watermarked payload stubs (one per behavior leg; all loopback/local) -----
@@ -39,7 +39,7 @@ $payloads = @{
 }
 $payload = $payloads[$Leg]
 foreach ($line in $payload) {
-  if ($line -match '(?i)https?://(?!127\.0\.0\.1)') { throw "SAFETY (TDS §4): payload contains a non-loopback URL" }
+  if ($line -match '(?i)https?://(?!127\.0\.0\.1)') { throw "SAFETY (TDS Sec. 4): payload contains a non-loopback URL" }
 }
 
 # --- the injected VB.NET (skeleton per the public PoC; payload in Shared Sub New)

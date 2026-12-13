@@ -1,4 +1,4 @@
-# setup-iis.ps1 — phase 2 of the iis2shell lab setup (scenario E, M13, issue #35):
+# setup-iis.ps1 - phase 2 of the iis2shell lab setup (scenario E, M13, issue #35):
 # arm native process-creation auditing (Security 4688 with command line) and
 # start the loopback-only sink. Runs AFTER the lab container restart.
 #
@@ -6,8 +6,8 @@
 # kernel driver (Sysmon64 -i fails with "service installation failed"), and
 # GitHub-hosted runners do not support Hyper-V isolation. The live lane
 # therefore reconstructs the Sysmon EID 1/3/11 win-event shapes from native
-# sources — Security 4688 (process creation), an FS scan of the watched dirs
-# (file creates), and the sink's own accept log (loopback connects) — with
+# sources - Security 4688 (process creation), an FS scan of the watched dirs
+# (file creates), and the sink's own accept log (loopback connects) - with
 # per-event provenance (eventdata.srcEvent) in capture-live.ps1.
 #
 # SBOB-DEMO: lab-only, disposable container, loopback-only. Run via docker exec.

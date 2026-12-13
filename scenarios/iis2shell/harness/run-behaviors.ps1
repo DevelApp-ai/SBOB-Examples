@@ -1,4 +1,4 @@
-# run-behaviors.ps1 — scenario E (M13, issue #35): drive the post-exploit
+# run-behaviors.ps1 - scenario E (M13, issue #35): drive the post-exploit
 # behavior shapes or the benign leg in the disposable lab container.
 # SBOB-DEMO: every drift leg goes through the defanged probe (loopback-only);
 # the benign leg is plain loopback request serving + app-pool recycle.
@@ -18,12 +18,12 @@ if ($Mode -eq 'drift') {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$harness\probe-nemesiis.ps1" -Leg $leg
     Start-Sleep -Seconds 2
   }
-  # safety assertion (TDS §4 rule 3): zero non-loopback sockets in the window.
+  # safety assertion (TDS Sec. 4 rule 3): zero non-loopback sockets in the window.
   $bad = Get-NetTCPConnection -ErrorAction SilentlyContinue |
     Where-Object { $_.State -eq 'Established' -and $_.RemoteAddress -notin @('127.0.0.1', '::1') }
   if ($bad) {
     $bad | ForEach-Object { Write-Host "NON-LOOPBACK SOCKET: $($_.RemoteAddress):$($_.RemotePort)" }
-    throw "SAFETY (TDS §4): non-loopback socket observed — aborting"
+    throw "SAFETY (TDS Sec. 4): non-loopback socket observed - aborting"
   }
   Write-Host 'SBOB-DEMO drift legs complete (b1..b4), zero non-loopback sockets'
 } else {
@@ -33,5 +33,5 @@ if ($Mode -eq 'drift') {
   & "$env:windir\system32\inetsrv\appcmd.exe" recycle apppool DefaultAppPool | Out-Null
   Start-Sleep -Seconds 3
   Invoke-WebRequest -Uri 'http://127.0.0.1/Default.aspx' -UseBasicParsing -TimeoutSec 15 | Out-Null
-  Write-Host 'post-recycle GET OK — benign leg complete'
+  Write-Host 'post-recycle GET OK - benign leg complete'
 }
