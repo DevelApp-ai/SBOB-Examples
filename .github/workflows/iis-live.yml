@@ -152,9 +152,9 @@ jobs:
       - name: Benign leg + capture the benign native-telemetry window
         run: |
           docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\run-behaviors.ps1 -Mode benign 2>&1 | tee benign-leg.log
-          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\$t0 = docker exec "$env:IIS_CONTAINER" powershell -c "Get-Content C:\sbob-lab\telemetry\window0.utc"
+          $t0 = docker exec "$env:IIS_CONTAINER" powershell -c "Get-Content C:\sbob-lab\telemetry\window0.utc"
           Write-Host "benign fs-scan since $t0"
-          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\capture-live.ps1 -SinceRecordId 0 -SinkSinceLine 0 -SinceTime $t0 -Out C:\sbob-lab\telemetry\iis-live-benign.win.jsonl 2>&1 | tee capture-benign.log 2>&1 | tee capture-benign.log
+          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\capture-live.ps1 -SinceRecordId 0 -SinkSinceLine 0 -SinceTime $t0 -Out C:\sbob-lab\telemetry\iis-live-benign.win.jsonl 2>&1 | tee capture-benign.log
           $n = (docker exec "$env:IIS_CONTAINER" powershell -c "(Get-Content C:\sbob-lab\telemetry\iis-live-benign.win.jsonl | Measure-Object -Line).Lines")
           Write-Host "::notice title=iis-live-benign::captured $n benign native-telemetry events"
           if ([int]$n -lt 3) {
