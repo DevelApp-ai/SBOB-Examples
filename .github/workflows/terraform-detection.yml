@@ -60,7 +60,11 @@ env:
   WAZUH_API_USER: wazuh
   WAZUH_API_PASS: wazuh
   WORKLOAD_CONTAINER: sbob-tf-workload
-  MIRROR_REL: registry.terraform.io/hashicorp/awsbeta/1.0.0/linux_amd64/terraform-provider-awsbeta_1.0.0_linux_amd64.zip
+  # unpacked mirror layout: the raw binary sits in the platform dir (a packed
+  # .zip here is NOT unzipped by terraform 1.9 when `direct` is excluded; it is
+  # copied into the version dir and later fork/exec fails on the non-executable
+  # zip — observed live 2026-12-13, fixed by using the unpacked layout)
+  MIRROR_REL: registry.terraform.io/hashicorp/awsbeta/1.0.0/linux_amd64/terraform-provider-awsbeta_v1.0.0
 
 jobs:
   terraform-detection:
@@ -87,21 +91,19 @@ jobs:
         with:
           go-version: "1.22"
 
-      - name: Build the fixture provider zips (benign + trojanized, same version path)
+      - name: Build the fixture provider binaries (benign + trojanized, same version path)
         run: |
           set -e
           cd scenarios/terraform-provider/provider-src
           go mod tidy
-          mkdir -p /tmp/tfzip/benign /tmp/tfzip/trojanized
+          mkdir -p /tmp/tfprov/benign /tmp/tfprov/trojanized
           # CGO_ENABLED=0: static binary — the workload image is alpine (musl);
           # a glibc-dynamic build from the ubuntu runner fails fork/exec there
-          (cd benign && CGO_ENABLED=0 go build -o /tmp/tfzip/benign/terraform-provider-awsbeta_v1.0.0 .)
-          (cd trojanized && CGO_ENABLED=0 go build -o /tmp/tfzip/trojanized/terraform-provider-awsbeta_v1.0.0 .)
-          chmod +x /tmp/tfzip/benign/terraform-provider-awsbeta_v1.0.0 /tmp/tfzip/trojanized/terraform-provider-awsbeta_v1.0.0
-          (cd /tmp/tfzip/benign && zip -q /tmp/tfzip/benign.zip terraform-provider-awsbeta_v1.0.0)
-          (cd /tmp/tfzip/trojanized && zip -q /tmp/tfzip/trojanized.zip terraform-provider-awsbeta_v1.0.0)
-          ls -la /tmp/tfzip/*.zip
-          sha256sum /tmp/tfzip/*.zip
+          (cd benign && CGO_ENABLED=0 go build -o /tmp/tfprov/benign/terraform-provider-awsbeta_v1.0.0 .)
+          (cd trojanized && CGO_ENABLED=0 go build -o /tmp/tfprov/trojanized/terraform-provider-awsbeta_v1.0.0 .)
+          chmod +x /tmp/tfprov/benign/terraform-provider-awsbeta_v1.0.0 /tmp/tfprov/trojanized/terraform-provider-awsbeta_v1.0.0
+          ls -la /tmp/tfprov/benign /tmp/tfprov/trojanized
+          sha256sum /tmp/tfprov/*/terraform-provider-awsbeta_v1.0.0
 
       - name: Start the node-side audit observer (auditd on the CI node)
         run: |
@@ -194,20 +196,20 @@ jobs:
 
           # benign: clean build in the mirror
           docker exec "$WORKLOAD_CONTAINER" mkdir -p "$(dirname "$MIRROR")"
-          docker cp /tmp/tfzip/benign.zip "$WORKLOAD_CONTAINER:$MIRROR"
+          docker cp /tmp/tfprov/benign/terraform-provider-awsbeta_v1.0.0 "$WORKLOAD_CONTAINER:$MIRROR"
           b0=$(sudo wc -l < /var/log/audit/audit.log)
           docker exec "$WORKLOAD_CONTAINER" bash /opt/harness/run-scenario.sh benign 2>&1 | tee benign-run.log || rc=$?
           b1=$(sudo wc -l < /var/log/audit/audit.log)
 
           # drift: trojanized build published under the SAME version/path
           # (stolen registry sync + signing keys defeat version/signature checks)
-          docker cp /tmp/tfzip/trojanized.zip "$WORKLOAD_CONTAINER:$MIRROR"
+          docker cp /tmp/tfprov/trojanized/terraform-provider-awsbeta_v1.0.0 "$WORKLOAD_CONTAINER:$MIRROR"
           d0=$(sudo wc -l < /var/log/audit/audit.log)
           docker exec "$WORKLOAD_CONTAINER" bash /opt/harness/run-scenario.sh drift 2>&1 | tee drift-run.log || rc=$?
           d1=$(sudo wc -l < /var/log/audit/audit.log)
 
           if [ "$rc" -ne 0 ]; then
-            echo "::error title=zip-shas::$(sha256sum /tmp/tfzip/benign.zip /tmp/tfzip/trojanized.zip 2>/dev/null | tr '\n' '~' | head -c 500)"
+            echo "::error title=prov-shas::$(sha256sum /tmp/tfprov/*/terraform-provider-awsbeta_v1.0.0 2>/dev/null | tr '\n' '~' | head -c 500)"
             echo "::error title=drift-run-tail::$(tail -30 drift-run.log 2>/dev/null | tr '\n' '~' | head -c 900)"
             echo "::error title=benign-run-tail::$(tail -15 benign-run.log 2>/dev/null | tr '\n' '~' | head -c 500)"
             echo "::error title=fork-exec-reason::$(sed -n 's/.*fork.exec [^:]*: //p' drift-run.log benign-run.log 2>/dev/null | sort -u | tr '\n' '~' | head -c 200)"

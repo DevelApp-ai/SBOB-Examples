@@ -8,7 +8,7 @@
 # SBoB-generated audit fragment (wazuh/audit/sbob/terraform-cli.rules from
 # the transpiled bundle) node-side BEFORE invoking this script, and records
 # audit-log line bounds around each invocation (capture-window.sh consumes
-# them). The lane swaps the provider zip in /opt/mirror between the two runs:
+# them). The lane swaps the provider binary in /opt/mirror between the two runs:
 #   benign : clean awsbeta 1.0.0 build
 #   drift  : trojanized awsbeta build published under the SAME version/path
 #            (stolen registry sync + signing keys defeat version/signature
@@ -59,7 +59,7 @@ else
     echo "FAIL: drift run — no watermarked exfil POST reached the sink"
     echo "--- diagnostics ---"
     echo "installed provider sha256: $(sha256sum "$PLUGIN" 2>/dev/null || echo MISSING)"
-    echo "mirror zip sha256:         $(sha256sum /opt/mirror/registry.terraform.io/hashicorp/awsbeta/1.0.0/linux_amd64/terraform-provider-awsbeta_1.0.0_linux_amd64.zip 2>/dev/null || echo MISSING)"
+    echo "mirror binary sha256:      $(sha256sum /opt/mirror/registry.terraform.io/hashicorp/awsbeta/1.0.0/linux_amd64/terraform-provider-awsbeta_v1.0.0 2>/dev/null || echo MISSING)"
     echo "sink.log:"; cat /opt/telemetry/sink.log 2>/dev/null || echo "(empty)"
     echo "--- end diagnostics ---"
     exit 1
