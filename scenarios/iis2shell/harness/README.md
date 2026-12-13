@@ -9,12 +9,16 @@ recorded in the `sbobs/workload/iis-w3wp.yaml` contract).
 
 ## Scripts (all executed via `docker exec` into the lab container)
 
-- `setup-iis.ps1` — enable classic ASP.NET (IIS-ASPNET45) + .NET Framework
-  extensibility, drop the curated Sysmon config, install+start Sysmon
-  (pinned Sysinternals build), create the default-site probe page, start the
-  loopback-only sink listener (127.0.0.1:8443).
-- `probe-nemesiis.ps1` — defanged NemesIIS (CVE-2026-142748) probe: replays the
-  public PoC request SHAPE (single GET whose URL path breaks out of the
+- `setup-features.ps1` — phase 1 (pre-restart): DISM-enable classic ASP.NET
+  (IIS-ASPNET45 + NetFx4-Extended-ASPNET45), drop the default-site probe page
+  (`Default.aspx`) and a `web.config` pinning `targetFramework="4.5.2"` into
+  `C:\inetpub\wwwroot`, stage a loopback fixture `stage.dll`.
+- `setup-iis.ps1` — phase 2 (post-restart): arm Security 4688 process-creation
+  auditing with command line, start the loopback-only sink listener
+  (127.0.0.1:8443). Sysmon is NOT used: process-isolated containers cannot
+  load the Sysmon driver — see capture-live.ps1.
+- `probe-nemesiis.ps1` — defanged NemesIIS (CVE-2026-142748) probe: replays
+  the public PoC request SHAPE (single GET whose URL path breaks out of the
   unescaped `#ExternalSource("<path>",1)` filename in the VB.NET ASP.NET
   generates; curly quotes/U+2028 in the path, `...` traversal to a WinSxS
   `default.aspx` compiled as VB.NET) ONLY against `http://127.0.0.1/`. The
@@ -23,14 +27,17 @@ recorded in the `sbobs/workload/iis-w3wp.yaml` contract).
   (asserted in-script).
 - `run-behaviors.ps1` — the four post-exploit behavior shapes as w3wp.exe
   children, each delivered through the exploit probe: (b1) shell spawn
-  `cmd.exe /c`, (b2) webshell drop into `C:\inetpub\wwwroot` (watermarked,
-  loopback-only), (b3) C2 connect to the loopback sink, (b4) file staging via
-  `certutil -urlcache` from loopback. Plus the benign leg: normal request
-  serving + app-pool recycle.
-- `capture-sysmon.ps1` — exports the Sysmon eventchannel window since a
-  marker record and emits one `{"win": {...}}` JSON object per line (the
-  proven replay shape of `telemetry/*.win.jsonl`, replayed by
-  SBoB `scripts/logtest-win-replay.py` with `log_format=json`).
+  `cmd.exe whoami`, (b2) webshell drop into `C:\inetpub\wwwroot`
+  (watermarked), (b3) C2 connect to the loopback sink, (b4) staging read from
+  the loopback sink written to `C:\Windows\Temp\stage.dll`. Plus the
+  benign leg: normal request serving + app-pool recycle. Zero new
+  non-loopback sockets asserted.
+- `capture-live.ps1` — exports the native-telemetry window since a marker
+  (Security 4688 -> EID 1, sink accept log -> EID 3, fs-scan of the watched
+  dirs -> EID 11, per-event `srcEvent` provenance) and emits one
+  `{"win": {...}}` JSON object per line (the proven replay shape of
+  `telemetry/*.win.jsonl`, replayed by SBoB `scripts/logtest-win-replay.py`
+  with `log_format=json`).
 
 ## Lab determinism notes
 
