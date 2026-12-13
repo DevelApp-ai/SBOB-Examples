@@ -62,7 +62,8 @@ $enc = ($body | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '%E2%80%A8
 # --- resolve the actual WinSxS ASP.NET WebAdmin component dir in this container
 $winsxs = (Get-ChildItem 'C:\Windows\WinSxS' -Directory -ErrorAction SilentlyContinue |
   Where-Object { $_.Name -match '^(amd64|x86)_netfx4-aspnet_webadmin_' } |
-  Sort-Object { $_.Name.StartsWith('amd64') ? 0 : 1 }, Name | Select-Object -First 1).Name
+  Sort-Object -Property @{ Expression = { if ($_.Name.StartsWith('amd64')) { 0 } else { 1 } } }, Name |
+  Select-Object -First 1).Name
 if (-not $winsxs) { throw 'no WinSxS netfx4-aspnet_webadmin component dir found in the lab container' }
 Write-Host "WinSxS component: $winsxs"
 
