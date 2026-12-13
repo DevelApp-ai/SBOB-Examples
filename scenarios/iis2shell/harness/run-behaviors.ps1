@@ -15,7 +15,7 @@ if ($Mode -eq 'drift') {
   # the four post-exploit behaviors as w3wp.exe children, via the exploit probe
   foreach ($leg in @('b1-shell', 'b2-webshell', 'b3-c2', 'b4-staging')) {
     Write-Host "=== drift leg $leg ==="
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$harness\probe-nemesiis.ps1" -Leg $leg -OutMarker "$lab\$leg.marker.txt"
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$harness\probe-nemesiis.ps1" -Leg $leg
     Start-Sleep -Seconds 2
   }
   # safety assertion (TDS §4 rule 3): zero non-loopback sockets in the window.

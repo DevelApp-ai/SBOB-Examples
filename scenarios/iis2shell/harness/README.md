@@ -13,11 +13,14 @@ recorded in the `sbobs/workload/iis-w3wp.yaml` contract).
   extensibility, drop the curated Sysmon config, install+start Sysmon
   (pinned Sysinternals build), create the default-site probe page, start the
   loopback-only sink listener (127.0.0.1:8443).
-- `probe-nemesiis.ps1` — defanged NemesIIS (CVE-2026-142748) probe: the
-  pre-auth `#ExternalSource` code-injection into the classic ASP.NET dynamic
-  compilation pipeline, replayed ONLY against `http://127.0.0.1/`. The
-  injected payload is a watermarked marker stub per behavior leg; it never
-  opens a non-loopback socket (asserted in-script).
+- `probe-nemesiis.ps1` — defanged NemesIIS (CVE-2026-142748) probe: replays the
+  public PoC request SHAPE (single GET whose URL path breaks out of the
+  unescaped `#ExternalSource("<path>",1)` filename in the VB.NET ASP.NET
+  generates; curly quotes/U+2028 in the path, `...` traversal to a WinSxS
+  `default.aspx` compiled as VB.NET) ONLY against `http://127.0.0.1/`. The
+  injected `Shared Sub New` is a watermarked per-leg payload stub running
+  inside w3wp.exe; it never targets or opens a non-loopback socket
+  (asserted in-script).
 - `run-behaviors.ps1` — the four post-exploit behavior shapes as w3wp.exe
   children, each delivered through the exploit probe: (b1) shell spawn
   `cmd.exe /c`, (b2) webshell drop into `C:\inetpub\wwwroot` (watermarked,

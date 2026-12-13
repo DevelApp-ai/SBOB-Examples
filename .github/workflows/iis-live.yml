@@ -89,8 +89,17 @@ jobs:
 
       - name: Stage the harness + set up IIS/ASP.NET/Sysmon/loopback sink
         run: |
-          docker cp scenarios/iis2shell/harness/. "${env:IIS_CONTAINER}:C:\sbob-lab\harness\"
-          if ($LASTEXITCODE -ne 0) { Write-Host "::error::docker cp harness into container failed ($LASTEXITCODE)"; exit 1 }
+                    docker exec "${env:IIS_CONTAINER}" powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path C:\sbob-lab | Out-Null"
+          $cpOut = docker cp scenarios/iis2shell/harness "${env:IIS_CONTAINER}:C:\sbob-lab" 2>&1 | Out-String
+          Write-Host $cpOut
+          if ($LASTEXITCODE -ne 0) {
+            $short = ($cpOut.Trim() -replace '\s+', ' ')
+            if ($short.Length -gt 500) { $short = $short.Substring(0, 500) }
+            Write-Host "::error::docker cp harness into container failed ($LASTEXITCODE): $short"
+            docker ps -a 2>&1 | ForEach-Object { Write-Host "::error::docker-ps: $_" }
+            exit 1
+          }
+          docker exec "${env:IIS_CONTAINER}" powershell -NoProfile -c "Get-ChildItem C:\sbob-lab\harness -Name | ForEach-Object { Write-Host "staged: $_" }"
           docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\setup-iis.ps1 2>&1 | tee setup-iis.log
           if (-not (Select-String -Path setup-iis.log -Pattern 'setup complete' -Quiet)) {
             Write-Host "::error::setup-iis.ps1 did not complete (docker exec exit $LASTEXITCODE)"
