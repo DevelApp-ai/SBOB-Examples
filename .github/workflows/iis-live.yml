@@ -14,6 +14,7 @@ name: iis-live
 # honest absences recorded: 100606 (no undeclared w3wp args in the live
 # chain), 100607 (no undeclared DNS in the live chain), webshell drop
 # expected-SILENT (EID 11 flag-blind + wwwroot path declared, TDS 8.2).
+# Lab image digest pinned to the resolved pre-patch build (sha256:cfbb6876, run 48954121791).
 # Safety boundary (TDS §4): probe target loopback-only (asserted in-script),
 # sink loopback-only, zero non-loopback sockets asserted in-container,
 # watermarked payloads, disposable lab container only.
