@@ -195,6 +195,9 @@ jobs:
           sudo auditctl -l | grep -q 'key="sbob-\|key=sbob-' \
             || { echo "FAIL: no sbob rules loaded node-side"; exit 1; }
           echo "OK: sbob rules loaded ($(sudo auditctl -l | grep -c 'key=\"sbob-\|key=sbob-') rules)"
+          sudo auditctl -l | grep -q 'exe=/workspace/.terraform/providers' \
+            || { echo "FAIL: the locked plugin exe rule did not load node-side"; exit 1; }
+          echo "::notice title=auditctl-counts::total=$(sudo auditctl -l | grep -c 'key=') sbob=$(sudo auditctl -l | grep -c 'key=\"sbob-\|key=sbob-') plugin=$(sudo auditctl -l | grep -c 'exe=/workspace/.terraform/providers')"
           # emission probe: the memfd signature rule is node-scoped with no
           # exe filter, so a memfd_create on the runner MUST log key sbob-memfd.
           # grep -c prints 0 AND exits 1 on no match, so never append a second 0.
@@ -249,6 +252,10 @@ jobs:
           fi
 
           echo "window bounds: benign=[$b0,$b1] drift=[$d0,$d1]"
+          echo "::notice title=window-bounds::benign=$b0-$b1 drift=$d0-$d1"
+          echo "::notice title=node-keys::$(sudo grep -o 'key="sbob-[a-z-]*"' /var/log/audit/audit.log 2>/dev/null | sort | uniq -c | tr '\n' '~' | head -c 500)"
+          echo "::notice title=plugin-execs-node::$(sudo grep 'type=EXECVE' /var/log/audit/audit.log 2>/dev/null | grep -o 'exe="[^"]*providers[^"]*"' | sort | uniq -c | tr '\n' '~' | head -c 500)"
+          echo "::notice title=drift-run-tail::$(tail -25 drift-run.log 2>/dev/null | tr '\n' '~' | head -c 900)"
           mkdir -p telemetry-run
           sudo bash scenarios/terraform-provider/harness/capture-window.sh \
             /var/log/audit/audit.log "$b0" "$b1" "$d0" "$d1" telemetry-run 2>&1 | tee capture.log || rc=$?
@@ -259,6 +266,11 @@ jobs:
           echo "--- sink log (drift) ---"
           docker cp "$WORKLOAD_CONTAINER:/opt/telemetry/sink.log" telemetry-run/sink.log || true
           cat telemetry-run/sink.log 2>/dev/null || true
+          echo "::notice title=sink-log::$(cat telemetry-run/sink.log 2>/dev/null | tr '\n' '~' | head -c 500)"
+          echo "::notice title=capture-histo::$(grep -h 'histogram' capture.log 2>/dev/null | tr '\n' '~' | head -c 600)"
+          echo "::notice title=drift-exes::$(grep -o 'exe="[^"]*"' telemetry-run/drift.audit 2>/dev/null | sort | uniq -c | tr '\n' '~' | head -c 600)"
+          echo "::notice title=drift-paths::$(grep -o 'name="[^"]*"' telemetry-run/drift.audit 2>/dev/null | sort | uniq -c | sort -rn | head -15 | tr '\n' '~' | head -c 900)"
+          echo "::notice title=auditctl-plugin::$(sudo auditctl -l 2>/dev/null | grep 'providers' | tr '\n' '~' | head -c 600)"
           exit $rc
 
       - name: Capture parity + safety check (loopback-only, benign purity, drift legs)
