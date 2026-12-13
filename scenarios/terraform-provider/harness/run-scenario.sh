@@ -48,8 +48,16 @@ if [ "$MODE" = "benign" ]; then
   fi
   echo "PASS: benign run — sink silent (zero non-loopback, zero exfil)"
 else
-  grep -q "ACCEPT.*watermark=SBOB-DEMO-TERRAFORM-PROVIDER-F" /opt/telemetry/sink.log \
-    || { echo "FAIL: drift run — no watermarked exfil POST reached the sink"; cat /opt/telemetry/sink.log 2>/dev/null; exit 1; }
+  PLUGIN=/workspace/.terraform/providers/registry.terraform.io/hashicorp/awsbeta/1.0.0/linux_amd64/terraform-provider-awsbeta_v1.0.0
+  if ! grep -q "ACCEPT.*watermark=SBOB-DEMO-TERRAFORM-PROVIDER-F" /opt/telemetry/sink.log; then
+    echo "FAIL: drift run — no watermarked exfil POST reached the sink"
+    echo "--- diagnostics ---"
+    echo "installed provider sha256: $(sha256sum "$PLUGIN" 2>/dev/null || echo MISSING)"
+    echo "mirror zip sha256:         $(sha256sum /opt/mirror/registry.terraform.io/hashicorp/awsbeta/1.0.0/linux_amd64/terraform-provider-awsbeta_1.0.0_linux_amd64.zip 2>/dev/null || echo MISSING)"
+    echo "sink.log:"; cat /opt/telemetry/sink.log 2>/dev/null || echo "(empty)"
+    echo "--- end diagnostics ---"
+    exit 1
+  fi
   grep -q "path=/18739" /opt/telemetry/sink.log \
     || { echo "FAIL: drift run — exfil POST did not hit the /18739 collection path"; exit 1; }
   echo "PASS: drift run — watermarked exfil POST hit the loopback sink /18739"

@@ -203,6 +203,12 @@ jobs:
           docker exec "$WORKLOAD_CONTAINER" bash /opt/harness/run-scenario.sh drift 2>&1 | tee drift-run.log || rc=$?
           d1=$(sudo wc -l < /var/log/audit/audit.log)
 
+          if [ "$rc" -ne 0 ]; then
+            echo "::error title=zip-shas::$(sha256sum /tmp/tfzip/benign.zip /tmp/tfzip/trojanized.zip 2>/dev/null | tr '\n' '~' | head -c 500)"
+            echo "::error title=drift-run-tail::$(tail -30 drift-run.log 2>/dev/null | tr '\n' '~' | head -c 900)"
+            echo "::error title=benign-run-tail::$(tail -15 benign-run.log 2>/dev/null | tr '\n' '~' | head -c 500)"
+          fi
+
           echo "window bounds: benign=[$b0,$b1] drift=[$d0,$d1]"
           mkdir -p telemetry-run
           sudo bash scenarios/terraform-provider/harness/capture-window.sh \
