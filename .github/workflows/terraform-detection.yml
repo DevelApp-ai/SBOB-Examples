@@ -42,10 +42,13 @@ name: terraform-detection
 # and matches events by the executed file's dev+ino. The lane therefore:
 #   - bind-mounts a node-side /workspace into the container at /workspace,
 #   - PRIMES the locked provider install (real `terraform init` from the
-#     filesystem mirror) BEFORE loading the fragment, so the plugin path
-#     exists node-side at rule-add and the container's plugin exec shares the
-#     node file's dev+ino — the Mode A exe-scoped keys then tag BOTH exact
-#     execs and the plugin process's opens/connects,
+#     filesystem mirror) BEFORE loading the fragment, replacing the mirror
+#     SYMLINK terraform creates (linux_amd64 -> /opt/mirror/...) with a REAL
+#     dir + binary node-side, so the plugin path exists at rule-add, the
+#     container's plugin exec shares the node file's dev+ino, and the kernel
+#     resolves the plugin's exe= to the /workspace contract path —
+#     the Mode A exe-scoped keys then tag BOTH exact execs and the plugin
+#     process's opens/connects,
 #   - never deletes .terraform/providers after the load (FS_DELETE_SELF on the
 #     watched parent dir auto-removes the exe rule); the benign→drift swap
 #     overwrites the installed plugin binary IN PLACE (same inode).
@@ -205,16 +208,20 @@ jobs:
           echo "::notice title=prime-init-log::$(tr '\n' '~' < prime-init.log | head -c 1600)"
           echo "::notice title=prime-plugin-dir-node::$(sudo ls -la "$(dirname "$PLUGIN")" 2>/dev/null | tr '\n' '~' | head -c 900)"
           echo "::notice title=prime-plugin-dir-ctr::$(docker exec "$WORKLOAD_CONTAINER" ls -la "$(dirname "$PLUGIN")" 2>/dev/null | tr '\n' '~' | head -c 900)"
-          # Normalize the installed plugin to a REAL executable regular file at
-          # the locked path NODE-side (terraform may hard-link or copy from the
-          # mirror; a link into /opt/mirror would not resolve node-side). The
-          # bind mount makes this the same inode the container execs.
-          if [ -L "$PLUGIN" ] || [ ! -f "$PLUGIN" ] || [ ! -x "$PLUGIN" ]; then
-            echo "plugin entry not a plain executable file node-side — normalizing with cp"
-            sudo rm -f "$PLUGIN"
-            sudo cp /tmp/tfprov/benign/terraform-provider-awsbeta_v1.0.0 "$PLUGIN"
-            sudo chmod 0755 "$PLUGIN"
-          fi
+          # terraform's filesystem-mirror install SYMLINKS the platform dir:
+          #   linux_amd64 -> /opt/mirror/.../linux_amd64   (observed live)
+          # That target exists only inside the container, so node-side the
+          # locked plugin path does not resolve (exe= mark add -> ENOENT), and
+          # the kernel would resolve the plugin's exe= to the /opt/mirror path,
+          # not the contract path. Replace the symlinked dir with a REAL dir +
+          # executable binary at the locked path NODE-side (the bind mount makes
+          # it the same inode the container execs, and the container's exe= then
+          # resolves to the /workspace contract path).
+          sudo rm -rf "$(dirname "$PLUGIN")"
+          sudo mkdir -p "$(dirname "$PLUGIN")"
+          sudo cp /tmp/tfprov/benign/terraform-provider-awsbeta_v1.0.0 "$PLUGIN"
+          sudo chmod 0755 "$PLUGIN"
+          echo "::notice title=prime-normalized-node::$(sudo ls -la "$(dirname "$PLUGIN")" 2>/dev/null | tr '\n' '~' | head -c 600)"
           sudo test -x "$PLUGIN"; rc=$?
           echo "::notice title=prime-node-plugin-test::rc=$rc path=$PLUGIN"
           if [ "$rc" -ne 0 ]; then
@@ -509,4 +516,3 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY" || true
           echo "::error title=fail-lines::$(grep -hE '^FAIL:|^ERROR:' benign-run.log drift-run.log capture.log parity-check.log live-benign-gate.log live-drift-gate.log 2>/dev/null | head -8 | tr '\n' '~' | head -c 800)"
           echo "::error title=loaded-rules::$(sudo auditctl -l 2>&1 | tr '\n' '~' | head -c 700)"
-
