@@ -15,8 +15,8 @@
 #            checks; the behavior contract is what remains)
 #
 # Flow per run: fresh workspace state -> terraform init (filesystem mirror,
-# zero network) -> terraform apply (starts the provider plugin = "provider
-# load") -> sink pre-checks.
+# zero network; skipped on the drift leg, see below) -> terraform apply
+# (starts the provider plugin = "provider load") -> sink pre-checks.
 set -euo pipefail
 
 # docker exec does not inherit the entrypoint's exports — set them here too
@@ -34,13 +34,23 @@ cd /workspace
 # and match events by inode): deleting .terraform fires FS_DELETE_SELF on the
 # watched dir and the kernel auto-removes the rule. The provider install is
 # primed by the lane BEFORE the fragment loads, and the benign->drift swap
-# overwrites the installed binary IN PLACE (same inode), so init stays a no-op
-# and the mark keeps matching. Only the mutable state is reset.
+# overwrites the installed binary IN PLACE (same inode), so the mark keeps
+# matching. Only the mutable state is reset.
 rm -rf terraform.tfstate terraform.tfstate.backup
 : > /opt/telemetry/sink.log
 
-echo "[harness] mode=$MODE: terraform init (filesystem mirror, zero network)"
-/usr/local/bin/terraform init -input=false -no-color
+if [ "$MODE" = "drift" ]; then
+  # Drift leg: the lane overwrote the installed provider binary IN PLACE
+  # (same inode, via sudo tee) after the benign leg. Running init here would
+  # re-verify the (trojanized) mirror package against .terraform.lock.hcl and
+  # either fail the checksum gate or reinstall over the swap. The provider is
+  # already installed at the locked path, so skip init and go straight to
+  # apply; the audit exe= mark stays bound to the stable plugin inode.
+  echo "[harness] mode=drift: skipping terraform init (provider already installed; binary swapped in place)"
+else
+  echo "[harness] mode=$MODE: terraform init (filesystem mirror, zero network)"
+  /usr/local/bin/terraform init -input=false -no-color
+fi
 
 echo "[harness] mode=$MODE: terraform apply (starts the provider plugin)"
 /usr/local/bin/terraform apply -auto-approve -input=false -no-color || echo "[harness] WARN: apply rc=$? (continuing to sink checks)"
