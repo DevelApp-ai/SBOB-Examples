@@ -1,0 +1,14 @@
+# SBOB-EXAMPLES DEMO — scenario F CLI config. Provider installation comes from
+# the local packed filesystem mirror only; direct registry access is excluded,
+# so `terraform init` makes ZERO network connections (TDS §4). The CI lane
+# places the provider zip(s) under /opt/mirror in the packed layout:
+#   /opt/mirror/registry.terraform.io/hashicorp/awsbeta/1.0.0/linux_amd64/
+#     terraform-provider-awsbeta_1.0.0_linux_amd64.zip
+provider_installation {
+  filesystem_mirror {
+    path = "/opt/mirror"
+  }
+  direct {
+    exclude = ["registry.terraform.io/*/*"]
+  }
+}
