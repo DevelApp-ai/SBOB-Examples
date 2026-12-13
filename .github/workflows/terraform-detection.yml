@@ -193,14 +193,25 @@ jobs:
           # provider into the bind-mounted /workspace, so the locked plugin path
           # EXISTS NODE-SIDE when the audit fragment is loaded (kernel exe= marks
           # resolve the path at rule-add: ENOENT aborts `auditctl -R`).
+          set +e
           MIRROR="/opt/mirror/$MIRROR_REL"
           PLUGIN="/workspace/.terraform/providers/$MIRROR_REL"
-          docker exec "$WORKLOAD_CONTAINER" mkdir -p "$(dirname "$MIRROR")"
-          docker cp /tmp/tfprov/benign/terraform-provider-awsbeta_v1.0.0 "$WORKLOAD_CONTAINER:$MIRROR"
+          docker exec "$WORKLOAD_CONTAINER" mkdir -p "$(dirname "$MIRROR")"; echo "mkdir-mirror rc=$?"
+          docker cp /tmp/tfprov/benign/terraform-provider-awsbeta_v1.0.0 "$WORKLOAD_CONTAINER:$MIRROR"; echo "docker-cp-mirror rc=$?"
           docker exec "$WORKLOAD_CONTAINER" bash -c \
-            'cd /workspace && CHECKPOINT_DISABLE=1 TF_IN_AUTOMATION=1 TF_INPUT=0 /usr/local/bin/terraform init -input=false -no-color' 2>&1 | tail -12
-          sudo test -x "$PLUGIN" \
-            || { echo "FAIL: locked plugin path not present/executable node-side at $PLUGIN"; exit 1; }
+            'cd /workspace && CHECKPOINT_DISABLE=1 TF_IN_AUTOMATION=1 TF_INPUT=0 /usr/local/bin/terraform init -input=false -no-color' > prime-init.log 2>&1
+          echo "terraform-init rc=$?"
+          tail -20 prime-init.log
+          echo "::notice title=prime-init-log::$(tr '\n' '~' < prime-init.log | head -c 1600)"
+          echo "::notice title=prime-node-ws::$(sudo ls -laR /workspace 2>/dev/null | head -40 | tr '\n' '~' | head -c 1400)"
+          echo "::notice title=prime-ctr-ws::$(docker exec "$WORKLOAD_CONTAINER" ls -laR /workspace 2>/dev/null | head -40 | tr '\n' '~' | head -c 1400)"
+          sudo test -x "$PLUGIN"; rc=$?
+          echo "::notice title=prime-node-plugin-test::rc=$rc path=$PLUGIN"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error title=prime-failed::locked plugin path not present/executable node-side at $PLUGIN"
+            echo "FAIL: locked plugin path not present/executable node-side at $PLUGIN (see prime-init-log / prime-node-ws annotations)"
+            exit 1
+          fi
           echo "OK: locked plugin path exists node-side: $PLUGIN"
           sudo stat -c 'node plugin dev:ino = %d:%i  %n' "$PLUGIN"
           echo "::notice title=node-plugin-stat::$(sudo stat -c '%d:%i %n' "$PLUGIN" 2>/dev/null)"
