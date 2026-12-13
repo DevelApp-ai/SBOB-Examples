@@ -60,7 +60,7 @@ env:
 jobs:
   live-harness:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout SBOB-Examples
         uses: actions/checkout@v4
@@ -68,7 +68,7 @@ jobs:
       - name: Pull the pre-patch (2026-11-10) IIS lab image, record + enforce digest
         run: |
           $pulled = $false
-          for ($a = 1; $a -le 6; $a++) {
+          for ($a = 1; $a -le 10; $a++) {
             try {
               $tok = Invoke-WebRequest -Uri 'https://mcr.microsoft.com/oauth2/token?service=mcr.microsoft.com&scope=repository:windows/servercore/iis:pull' -UseBasicParsing -TimeoutSec 20
               Write-Host ("mcr token ratelimit-limit=$($tok.Headers['ratelimit-limit']) remaining=$($tok.Headers['ratelimit-remaining'])")
@@ -76,9 +76,9 @@ jobs:
             docker pull "$env:IIS_IMAGE"
             if ($LASTEXITCODE -eq 0) { $pulled = $true; break }
             Write-Host "docker pull attempt $a failed (exit $LASTEXITCODE); backoff 45s*$a and retry (MCR anonymous quota is intermittent per edge IP)"
-            Start-Sleep -Seconds (45 * $a)
+            Start-Sleep -Seconds (40 * $a)
           }
-          if (-not $pulled) { Write-Host "::error::docker pull failed after 6 attempts"; exit 1 }
+          if (-not $pulled) { Write-Host "::error::docker pull failed after 10 attempts"; exit 1 }
           $dig = (docker image inspect "$env:IIS_IMAGE" --format '{{index .RepoDigests 0}}') -replace '.*@', ''
           Write-Host "resolved repo digest: $dig"
           Write-Host "::notice title=iis-lab-image::resolved $env:IIS_IMAGE = $dig"
