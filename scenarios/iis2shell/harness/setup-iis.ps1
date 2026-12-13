@@ -1,13 +1,14 @@
 # setup-iis.ps1 — phase 2 of the iis2shell lab setup (scenario E, M13, issue #35):
-# enable native security auditing (process creation 4688 + audited file writes
-# 4663) and start the loopback-only sink. Runs AFTER the lab container restart.
+# arm native process-creation auditing (Security 4688 with command line) and
+# start the loopback-only sink. Runs AFTER the lab container restart.
 #
 # WHY NOT SYSMON: process-isolated Windows containers cannot load the Sysmon
 # kernel driver (Sysmon64 -i fails with "service installation failed"), and
 # GitHub-hosted runners do not support Hyper-V isolation. The live lane
-# therefore reconstructs the Sysmon EID 1/11/3 win-event shapes from the
-# native Security log (4688/4663) plus the sink's own accept log — see
-# capture-live.ps1, which records provenance (eventdata.srcEvent) per event.
+# therefore reconstructs the Sysmon EID 1/3/11 win-event shapes from native
+# sources — Security 4688 (process creation), an FS scan of the watched dirs
+# (file creates), and the sink's own accept log (loopback connects) — with
+# per-event provenance (eventdata.srcEvent) in capture-live.ps1.
 #
 # SBOB-DEMO: lab-only, disposable container, loopback-only. Run via docker exec.
 $ErrorActionPreference = 'Stop'
@@ -15,26 +16,12 @@ $lab = 'C:\sbob-lab'
 
 try {
   Write-Host '=== phase: audit-policy ==='
-  # process creation with command line + audited file-system writes
+  # process creation with command line (Security 4688)
   auditpol /set /subcategory:"Process Creation" /success:enable | Out-Null
-  auditpol /set /subcategory:"File System" /success:enable | Out-Null
   New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit\ProcessCreation' -Force | Out-Null
   Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit\ProcessCreation' -Name 'IncludeCommandLine' -Value 1 -Type DWord
-  Write-Host 'auditpol + IncludeCommandLine=1 set'
-
-  Write-Host '=== phase: sacl-watched-dirs ==='
-  # audit Everyone write-style access (success) on the dirs where drift writes
-  # land: C:\Windows\Temp (staging), C:\inetpub (wwwroot webshell), and the
-  # .NET compilation cache (benign, declared — captured to prove it stays silent)
-  foreach ($path in @('C:\Windows\Temp', 'C:\inetpub', 'C:\Windows\Microsoft.NET\Framework64')) {
-    if (-not (Test-Path $path)) { continue }
-    $acl = Get-Acl -Path $path -Audit
-    $rule = New-Object System.Security.AccessControl.FileSystemAuditRule(
-      'Everyone', 'CreateFiles,WriteData,AppendData', 'ContainerInherit,ObjectInherit', 'None', 'Success')
-    $acl.SetAuditRule($rule)
-    Set-Acl -Path $path -AuditObject $acl
-    Write-Host "SACL (write-audit, inherit) set on $path"
-  }
+  Write-Host 'auditpol Process Creation=Success + IncludeCommandLine=1 set'
+  auditpol /get /subcategory:"Process Creation" | Out-String | Write-Host
 
   Write-Host '=== phase: loopback-sink ==='
   New-Item -ItemType Directory -Force -Path "$lab\telemetry" | Out-Null
@@ -73,13 +60,11 @@ while ($true) {
   # drop the harness's own verify-connect from the sink log so window 0 starts clean
   if (Test-Path "$lab\telemetry\sink.log") { Clear-Content "$lab\telemetry\sink.log" }
 
-  Write-Host 'SBOB-DEMO setup complete: native auditing (4688/4663) armed, loopback sink up'
+  Write-Host 'SBOB-DEMO setup complete: 4688 auditing armed, loopback sink up'
 } catch {
   Write-Host "SETUP-FAILED: $($_.Exception.Message)"
   Write-Host '--- diagnostics ---'
   try { auditpol /get /subcategory:"Process Creation" | Out-String | Write-Host } catch {}
-  try { auditpol /get /subcategory:"File System" | Out-String | Write-Host } catch {}
-  try { Get-Acl -Path 'C:\Windows\Temp' -Audit | Select-Object -ExpandProperty Audit | Out-String | Write-Host } catch {}
   try { Get-ChildItem $lab -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "lab: $($_.Name)" } } catch {}
   exit 1
 }

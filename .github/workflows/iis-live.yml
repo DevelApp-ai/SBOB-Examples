@@ -4,7 +4,7 @@ name: iis-live
 # job 1 (windows-2025 runner): run the defanged exploit probe + the four
 # post-exploit behaviors + the benign leg FOR REAL inside a disposable,
 # digest-pinned pre-2026-12-08 IIS container; capture the native Security-log
-# telemetry windows (4688/4663 + sink accepts, reconstructed into the Sysmon
+# telemetry windows (4688 + fs-scan + sink accepts, reconstructed into the Sysmon
 # EID 1/11/3 {"win": ...} shape with per-event provenance; process-isolated
 # containers cannot load the Sysmon driver) and upload them as an artifact.
 # job 2 (ubuntu): transpile the iis-w3wp windows bundle at the pinned SBoB
@@ -135,7 +135,7 @@ jobs:
           docker logs --tail 40 "$env:IIS_CONTAINER" || true
           exit 1
 
-      - name: Arm native auditing (4688/4663) + loopback sink (post-restart)
+      - name: Arm native auditing (4688) + loopback sink (post-restart)
         run: |
           docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\setup-iis.ps1 2>&1 | tee setup-iis.log
           if (-not (Select-String -Path setup-iis.log -Pattern 'setup complete' -Quiet)) {
@@ -148,7 +148,7 @@ jobs:
       - name: Benign leg + capture the benign native-telemetry window
         run: |
           docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\run-behaviors.ps1 -Mode benign 2>&1 | tee benign-leg.log
-          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\capture-live.ps1 -SinceRecordId 0 -SinkSinceLine 0 -Out C:\sbob-lab\telemetry\iis-live-benign.win.jsonl 2>&1 | tee capture-benign.log
+          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\capture-live.ps1 -SinceRecordId 0 -SinkSinceLine 0 -SinceTime 2000-01-01T00:00:00Z -Out C:\sbob-lab\telemetry\iis-live-benign.win.jsonl 2>&1 | tee capture-benign.log
           $n = (docker exec "$env:IIS_CONTAINER" powershell -c "(Get-Content C:\sbob-lab\telemetry\iis-live-benign.win.jsonl | Measure-Object -Line).Lines")
           Write-Host "::notice title=iis-live-benign::captured $n benign native-telemetry events"
           if ([int]$n -lt 3) {
@@ -163,14 +163,15 @@ jobs:
           # mark the current high-water record, then run the drift legs
           $hwm = docker exec "$env:IIS_CONTAINER" powershell -c "(Get-WinEvent -LogName Security -MaxEvents 1).RecordId"
           $sinkHwm = docker exec "$env:IIS_CONTAINER" powershell -c "(Get-Content C:\sbob-lab\telemetry\sink.log -ErrorAction SilentlyContinue | Measure-Object -Line).Lines"
-          Write-Host "drift window starts after Security record $hwm / sink line $sinkHwm"
+          $since = (Get-Date).ToUniversalTime().ToString("o")
+          Write-Host "drift window starts after Security record $hwm / sink line $sinkHwm / fs time $since"
           docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\run-behaviors.ps1 -Mode drift 2>&1 | tee drift-legs.log
           if (-not (Select-String -Path drift-legs.log -Pattern 'drift legs complete' -Quiet)) {
             Write-Host "::error::drift legs did not complete (or a non-loopback socket was seen)"
             Get-Content drift-legs.log -Tail 80 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "::error::drift-legs: $_" }
             exit 1
           }
-          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\capture-live.ps1 -SinceRecordId $hwm -SinkSinceLine $sinkHwm -Out C:\sbob-lab\telemetry\iis-live-drift.win.jsonl 2>&1 | tee capture-drift.log
+          docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\capture-live.ps1 -SinceRecordId $hwm -SinkSinceLine $sinkHwm -SinceTime $since -Out C:\sbob-lab\telemetry\iis-live-drift.win.jsonl 2>&1 | tee capture-drift.log
           $n = (docker exec "$env:IIS_CONTAINER" powershell -c "(Get-Content C:\sbob-lab\telemetry\iis-live-drift.win.jsonl | Measure-Object -Line).Lines")
           Write-Host "::notice title=iis-live-drift::captured $n drift native-telemetry events (4 exploit legs)"
           if ([int]$n -lt 4) { Write-Host "FAIL: drift window suspiciously small ($n lines)"; exit 1 }
