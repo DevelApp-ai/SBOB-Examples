@@ -90,7 +90,7 @@ jobs:
 
       - name: Stage the harness + set up IIS/ASP.NET/Sysmon/loopback sink
         run: |
-                    docker exec "${env:IIS_CONTAINER}" powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path C:\sbob-lab | Out-Null"
+          docker exec "${env:IIS_CONTAINER}" powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path C:\sbob-lab | Out-Null"
           $cpOut = docker cp scenarios/iis2shell/harness "${env:IIS_CONTAINER}:C:\sbob-lab" 2>&1 | Out-String
           Write-Host $cpOut
           if ($LASTEXITCODE -ne 0) {
@@ -108,7 +108,6 @@ jobs:
             docker logs --tail 40 "$env:IIS_CONTAINER" 2>&1 | ForEach-Object { Write-Host "::error::container: $_" }
             exit 1
           }
-
       - name: Benign leg + capture the benign Sysmon window
         run: |
           docker exec "$env:IIS_CONTAINER" powershell -NoProfile -ExecutionPolicy Bypass -File C:\sbob-lab\harness\run-behaviors.ps1 -Mode benign 2>&1 | tee benign-leg.log
