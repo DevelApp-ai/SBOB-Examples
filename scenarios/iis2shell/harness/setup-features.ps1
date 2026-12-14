@@ -43,7 +43,7 @@ New-Item -ItemType Directory -Force -Path $wwwroot | Out-Null
 <?xml version="1.0" encoding="utf-8"?>
 <configuration>
   <system.web>
-    <httpRuntime targetFramework="4.5.2" maxUrlLength="4096" />
+    <httpRuntime targetFramework="4.5.2" maxUrlLength="4096" requestPathInvalidCharacters="&lt;,&gt;,*,%,&amp;,\,?" />
     <compilation debug="false" />
   </system.web>
 </configuration>

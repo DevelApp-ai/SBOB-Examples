@@ -127,7 +127,7 @@ foreach ($winsxs in $candidates) {
     # Shared Sub New runs before ASP.NET raises its 'leading ..' error).
     Write-Host "probe transport note: $($_.Exception.Message)"
   }
-  Start-Sleep -Seconds 2
+  Start-Sleep -Seconds 10
   if (Test-Path $marker) { $hit = $true; break }
 }
 if ($hit) { Write-Host "marker written: $(Get-Content $marker -Raw)" }
