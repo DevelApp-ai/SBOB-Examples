@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Force -Path $lab, "$lab\telemetry" | Out-Null
 # PowerShell ErrorRecord (which would terminate under $ErrorActionPreference='Stop').
 $critical = 'IIS-ASPNET45'
 $criticalOk = $false
-foreach ($f in @('IIS-ASPNET45', 'IIS-ISAPIExtensions', 'IIS-NetFxExt45', 'NetFx4-Extended-ASPNET45')) {
+foreach ($f in @('IIS-ASPNET45', 'IIS-ISAPIFilter', 'IIS-ISAPIExtensions', 'IIS-NetFxExt45', 'NetFx4-Extended-ASPNET45')) {
   $out = cmd /c "dism /online /enable-feature /featurename:$f /all 2>&1"
   $ec = $LASTEXITCODE
   $txt = ($out | Out-String)
@@ -43,7 +43,7 @@ New-Item -ItemType Directory -Force -Path $wwwroot | Out-Null
 <?xml version="1.0" encoding="utf-8"?>
 <configuration>
   <system.web>
-    <httpRuntime targetFramework="4.5.2" />
+    <httpRuntime targetFramework="4.5.2" maxUrlLength="4096" />
     <compilation debug="false" />
   </system.web>
 </configuration>
@@ -60,28 +60,52 @@ Write-Host "WinSxS webadmin component: $($d.Name)"
 # actually fetch over loopback (certutil -urlcache -f http://127.0.0.1/stage.dll)
 [System.IO.File]::WriteAllBytes("$wwwroot\stage.dll", [System.Text.Encoding]::ASCII.GetBytes('SBOB-DEMO staging fixture, loopback-only'))
 
-# --- ensure the global ASP.NET cookieless-session ISAPI filter is registered ---
-# Stock VMs get it from aspnet_regiis; the mcr iis container image registers the
-# ASP.NET extension mapping but can omit the global <isapiFilters> entry for
-# aspnet_filter.dll. Without it the /(X(A))/ cookieless rewrite never runs and
-# ASP.NET answers 400 "potentially dangerous Request.Path (:)" before any page
-# is compiled. CVE-2026-142748 gadget B needs the filter (public PoC README:
-# "the default cookieless-session filter" is a stated lab requirement).
+# --- ensure the global ASP.NET cookieless-session ISAPI filter is registered AND enabled ---
+# The mcr iis image registers aspnet_filter.dll, but the ISAPI Filters role service
+# (IIS-ISAPIFilter, enabled above) is what actually loads it into w3wp. Without the
+# filter the /(X(A))/ cookieless rewrite never runs, the path is never reduced, and
+# ASP.NET answers 400 "potentially dangerous Request.Path (:)" (or maxUrlLength) before
+# any page is compiled. CVE-2026-142748 needs the filter (public PoC README: a stock
+# Default Web Site with the default cookieless-session filter).
 $appcmd = "$env:windir\system32\inetsrv\appcmd.exe"
+$ahc = "$env:windir\system32\inetsrv\config\applicationHost.config"
 $lst = (& $appcmd list config -section:system.webServer/isapiFilters 2>&1 | Out-String)
 Write-Host "isapiFilters before:`n$lst"
-if ($lst -notlike '*aspnet_filter*') {
-  $fpath = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\aspnet_filter.dll"
-  $spec = '/+"[name=''ASP.NET_4.0.30319.0'',path=''' + $fpath + ''',enabled=''True'',enableCache=''True'',preCondition=''bitness64'']"'
-  & $appcmd set config -section:system.webServer/isapiFilters $spec /commit:apphost 2>&1 | Out-String | Write-Host
-  $lst2 = (& $appcmd list config -section:system.webServer/isapiFilters 2>&1 | Out-String)
-  Write-Host "isapiFilters after:`n$lst2"
-  if ($lst2 -notlike '*aspnet_filter*') { Write-Host 'SETUP-FEATURES-FAILED: could not register aspnet_filter.dll global ISAPI filter'; exit 1 }
-  Write-Host 'registered global ISAPI filter ASP.NET_4.0.30319.0 (aspnet_filter.dll, bitness64)'
-} else {
-  Write-Host 'aspnet_filter.dll global ISAPI filter already present'
+[xml]$ax = Get-Content $ahc
+$fsec = $ax.configuration.'system.webServer'.isapiFilters
+$present = @($fsec.filter | Where-Object { $_.path -like '*aspnet_filter.dll*' })
+$changed = $false
+foreach ($f in $present) {
+  if ("$($f.enabled)" -ne 'true') { $f.SetAttribute('enabled', 'true'); $changed = $true }
+  Write-Host ("aspnet_filter entry: name=" + $f.name + " preCondition=" + $f.preCondition + " enabled=" + $f.enabled)
 }
-$ss = (& $appcmd list config -section:system.webServer/sessionState 2>&1 | Out-String)
-Write-Host ("sessionState: " + ($ss.Trim() -replace '\s+', ' '))
+if ($present.Count -eq 0) {
+  if (-not $fsec) { $fsec = $ax.configuration.'system.webServer'.AppendChild($ax.CreateElement('isapiFilters')) }
+  $f = $ax.CreateElement('filter')
+  $f.SetAttribute('name', 'ASP.NET_4.0.30319.0')
+  $f.SetAttribute('path', "$env:windir\Microsoft.NET\Framework64\v4.0.30319\aspnet_filter.dll")
+  $f.SetAttribute('enabled', 'true')
+  $f.SetAttribute('enableCache', 'true')
+  $f.SetAttribute('preCondition', 'runtimeVersionv4.0,bitness64')
+  [void]$fsec.AppendChild($f)
+  $changed = $true
+  Write-Host 'added global ISAPI filter ASP.NET_4.0.30319.0 (aspnet_filter.dll, bitness64)'
+}
+if ($changed) { $ax.Save($ahc); Write-Host 'applicationHost.config updated (isapiFilters normalized; container restart applies it)' }
+$lst2 = (& $appcmd list config -section:system.webServer/isapiFilters 2>&1 | Out-String)
+Write-Host "isapiFilters after:`n$lst2"
+if ($lst2 -notlike '*aspnet_filter*') { Write-Host 'SETUP-FEATURES-FAILED: no aspnet_filter.dll global ISAPI filter registered'; exit 1 }
+Write-Host ("aspnet_filter.dll 64-bit file present: " + (Test-Path "$env:windir\Microsoft.NET\Framework64\v4.0.30319\aspnet_filter.dll"))
+Write-Host ("IIS-ISAPIFilter state: " + ((cmd /c "dism /online /get-featureinfo /featurename:IIS-ISAPIFilter 2>&1" | Out-String).Trim() -replace '\s+', ' '))
+Write-Host ("apppools:`n" + (& $appcmd list apppool 2>&1 | Out-String))
+Write-Host ("sites:`n" + (& $appcmd list site 2>&1 | Out-String))
+# sessionState/anonymousIdentification live under <system.web> in the .NET config files
+$mcw = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\Config\web.config"
+if (Test-Path $mcw) {
+  [xml]$mc = Get-Content $mcw
+  $ssN = $mc.configuration.'system.web'.sessionState
+  $aiN = $mc.configuration.'system.web'.anonymousIdentification
+  Write-Host ("machine web.config: sessionState cookieless=" + $ssN.cookieless + " mode=" + $ssN.mode + " | anonymousIdentification enabled=" + $aiN.enabled + " cookieless=" + $aiN.cookieless)
+}
 
 Write-Host 'SBOB-DEMO features staged (container restart applies the feature state)'
