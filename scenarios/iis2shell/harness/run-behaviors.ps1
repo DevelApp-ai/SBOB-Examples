@@ -50,10 +50,18 @@ if ($Mode -eq 'drift') {
   Write-Host 'SBOB-DEMO drift legs complete (b1..b4), zero new non-loopback sockets'
 } else {
   Write-Host '=== benign leg ==='
-  Invoke-WebRequest -Uri 'http://127.0.0.1/Default.aspx' -UseBasicParsing -TimeoutSec 15 | Out-Null
-  Write-Host 'benign GET /Default.aspx OK'
-  & "$env:windir\system32\inetsrv\appcmd.exe" recycle apppool DefaultAppPool | Out-Null
-  Start-Sleep -Seconds 3
-  Invoke-WebRequest -Uri 'http://127.0.0.1/Default.aspx' -UseBasicParsing -TimeoutSec 15 | Out-Null
-  Write-Host 'post-recycle GET OK - benign leg complete'
+  # 3 request+recycle cycles: each app-pool recycle starts a NEW w3wp.exe
+  # (Security 4688, image matches the w3wp scope in capture-live.ps1) and each
+  # GET touches IIS logs under C:\inetpub, so the benign capture window
+  # reliably carries >= 3 scoped native events (the >= 3 gate in iis-live.yml).
+  for ($i = 1; $i -le 3; $i++) {
+    Invoke-WebRequest -Uri 'http://127.0.0.1/Default.aspx' -UseBasicParsing -TimeoutSec 15 | Out-Null
+    Write-Host "benign GET #$i OK"
+    & "$env:windir\system32\inetsrv\appcmd.exe" recycle apppool DefaultAppPool | Out-Null
+    Start-Sleep -Seconds 3
+    Invoke-WebRequest -Uri 'http://127.0.0.1/Default.aspx' -UseBasicParsing -TimeoutSec 15 | Out-Null
+    Write-Host "post-recycle GET #$i OK"
+  }
+  Start-Sleep -Seconds 5
+  Write-Host 'benign leg complete (3 request+recycle cycles)'
 }
