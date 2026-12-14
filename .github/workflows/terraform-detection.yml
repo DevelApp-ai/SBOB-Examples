@@ -68,7 +68,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
 
 env:
   # SHA-pinned toolchain (TDS §7/§8, M14 pin per TDS v1.5 §6).
@@ -390,9 +391,23 @@ jobs:
       - name: Start the disposable Wazuh manager (4.14.6)
         run: |
           docker pull "$WAZUH_IMAGE"
-          docker run -d --name "$WAZUH_CONTAINER" \
-            -p 1514:1514 -p 1515:1515 -p 55000:55000 \
-            "$WAZUH_IMAGE"
+          # iis-live/M6 lab-validate lesson: some runner nodes refuse the high
+          # --ulimit at container start (exit 125) - same fallback chain as iis-live.
+          started=0
+          for attempt in with-ulimit cap-only plain; do
+            docker rm -f "$WAZUH_CONTAINER" 2>/dev/null || true
+            case "$attempt" in
+              with-ulimit) FLAGS="--ulimit nofile=458752:458752 --cap-add=SYS_RESOURCE" ;;
+              cap-only)    FLAGS="--cap-add=SYS_RESOURCE" ;;
+              plain)       FLAGS="" ;;
+            esac
+            echo "docker run attempt: $attempt"
+            if docker run -d --name "$WAZUH_CONTAINER" $FLAGS \
+                -p 1514:1514 -p 1515:1515 -p 55000:55000 "$WAZUH_IMAGE"; then
+              echo "manager container started (attempt: $attempt)"; started=1; break
+            fi
+          done
+          [ "$started" = "1" ] || { echo "FAIL: could not start the manager container"; docker ps -a || true; exit 1; }
           for i in $(seq 1 96); do
             code=$(curl -sk -o /dev/null -w '%{http_code}' "$WAZUH_API" || true)
             if [ "$code" != "000" ] && [ -n "$code" ]; then echo "manager API up (HTTP $code)"; exit 0; fi
@@ -518,3 +533,20 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY" || true
           echo "::error title=fail-lines::$(grep -hE '^(FAIL|ERROR|PROBLEM):' benign-run.log drift-run.log capture.log parity-check.log live-benign-gate.log live-drift-gate.log 2>/dev/null | head -12 | tr '\n' '~' | head -c 1000)"
           echo "::error title=loaded-rules::$(sudo auditctl -l 2>&1 | tr '\n' '~' | head -c 700)"
+
+      - name: Post failure diagnostics to the PR (readback channel)
+        if: failure() && github.event.pull_request.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo '## terraform-detection failure diagnostics'
+            echo 'run: '"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo '```'
+            gh run view ${{ github.run_id }} --repo ${{ github.repository }} --log-failed 2>/dev/null | tail -n 200 || true
+            for f in benign-run.log drift-run.log capture.log parity-check.log live-benign-gate.log live-drift-gate.log restart.log; do
+              if [ -f "$f" ]; then echo "### $f (tail 60)"; tail -60 "$f"; fi
+            done
+            echo '```'
+          } > diag.md
+          gh pr comment ${{ github.event.pull_request.number }} --repo ${{ github.repository }} --body-file diag.md || true
