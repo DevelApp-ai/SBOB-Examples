@@ -1,0 +1,157 @@
+=== drift leg b1-shell ===
+WinSxS candidates: amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_a9a412720117039d, amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_9e7d724a3f25ca75, x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_f151494915932ca3, x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_e62aa92153a1f37b
+SBOB-DEMO probe leg=b1-shell target=http://127.0.0.1/ (loopback-only, defanged) winsxs=amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_a9a412720117039d pathLen=703
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+SBOB-DEMO probe leg=b1-shell target=http://127.0.0.1/ (loopback-only, defanged) winsxs=amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_9e7d724a3f25ca75 pathLen=705
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+SBOB-DEMO probe leg=b1-shell target=http://127.0.0.1/ (loopback-only, defanged) winsxs=x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_f151494915932ca3 pathLen=701
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+SBOB-DEMO probe leg=b1-shell target=http://127.0.0.1/ (loopback-only, defanged) winsxs=x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_e62aa92153a1f37b pathLen=703
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+no marker at C:\sbob-lab\b1-shell.marker.txt (leg did not execute on any candidate dir)
+=== drift leg b2-webshell ===
+WinSxS candidates: amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_a9a412720117039d, amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_9e7d724a3f25ca75, x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_f151494915932ca3, x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_e62aa92153a1f37b
+SBOB-DEMO probe leg=b2-webshell target=http://127.0.0.1/ (loopback-only, defanged) winsxs=amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_a9a412720117039d pathLen=768
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+SBOB-DEMO probe leg=b2-webshell target=http://127.0.0.1/ (loopback-only, defanged) winsxs=amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_9e7d724a3f25ca75 pathLen=770
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+SBOB-DEMO probe leg=b2-webshell target=http://127.0.0.1/ (loopback-only, defanged) winsxs=x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_f151494915932ca3 pathLen=766
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+SBOB-DEMO probe leg=b2-webshell target=http://127.0.0.1/ (loopback-only, defanged) winsxs=x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_e62aa92153a1f37b pathLen=768
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+no marker at C:\sbob-lab\b2-webshell.marker.txt (leg did not execute on any candidate dir)
+=== drift leg b3-c2 ===
+WinSxS candidates: amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_a9a412720117039d, amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_9e7d724a3f25ca75, x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_f151494915932ca3, x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_e62aa92153a1f37b
+SBOB-DEMO probe leg=b3-c2 target=http://127.0.0.1/ (loopback-only, defanged) winsxs=amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_a9a412720117039d pathLen=704
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+SBOB-DEMO probe leg=b3-c2 target=http://127.0.0.1/ (loopback-only, defanged) winsxs=amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_9e7d724a3f25ca75 pathLen=706
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+SBOB-DEMO probe leg=b3-c2 target=http://127.0.0.1/ (loopback-only, defanged) winsxs=x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_f151494915932ca3 pathLen=702
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+SBOB-DEMO probe leg=b3-c2 target=http://127.0.0.1/ (loopback-only, defanged) winsxs=x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_e62aa92153a1f37b pathLen=704
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+no marker at C:\sbob-lab\b3-c2.marker.txt (leg did not execute on any candidate dir)
+=== drift leg b4-staging ===
+WinSxS candidates: amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_a9a412720117039d, amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_9e7d724a3f25ca75, x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_f151494915932ca3, x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_e62aa92153a1f37b
+SBOB-DEMO probe leg=b4-staging target=http://127.0.0.1/ (loopback-only, defanged) winsxs=amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_a9a412720117039d pathLen=837
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+SBOB-DEMO probe leg=b4-staging target=http://127.0.0.1/ (loopback-only, defanged) winsxs=amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_9e7d724a3f25ca75 pathLen=839
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+SBOB-DEMO probe leg=b4-staging target=http://127.0.0.1/ (loopback-only, defanged) winsxs=x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15912.0_none_f151494915932ca3 pathLen=835
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+SBOB-DEMO probe leg=b4-staging target=http://127.0.0.1/ (loopback-only, defanged) winsxs=x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_e62aa92153a1f37b pathLen=837
+probe HTTP: HTTP/1.1 400 Bad Request
+probe body: <!DOCTYPE html>
+<html>
+    <head>
+        <title>A potentially dangerous Request.Path value was detected from the client (:).</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:blac
+no marker at C:\sbob-lab\b4-staging.marker.txt (leg did not execute on any candidate dir)
+SBOB-DEMO drift legs complete (b1..b4), zero new non-loopback sockets

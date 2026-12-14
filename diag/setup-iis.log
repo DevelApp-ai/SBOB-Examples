@@ -1,0 +1,15 @@
+=== phase: audit-policy ===
+auditpol Process Creation=Success + IncludeCommandLine=1 set
+System audit policy
+
+Category/Subcategory                      Setting
+Detailed Tracking
+  Process Creation                        Success
+
+
+=== phase: loopback-sink ===
+loopback sink on 127.0.0.1:8443 up: True
+=== phase: cookieless-filter engagement probe ===
+filter probe /(X(A))/Default.aspx -> HTTP/1.1 200 OK  (200 = aspnet_filter stripped the cookieless token; 404 = it did not)
+=== phase: clear-security-log ===
+SBOB-DEMO setup complete: 4688 auditing armed, loopback sink up
