@@ -55,6 +55,24 @@ while ($true) {
   Write-Host "loopback sink on 127.0.0.1:8443 up: $ok"
   if (-not $ok) { throw 'loopback sink did not come up on 127.0.0.1:8443' }
 
+  Write-Host '=== phase: cookieless-filter engagement probe ==='
+  # If aspnet_filter.dll is loaded, it strips the /(X(A))/ cookieless token and
+  # Default.aspx is served (200). 404 means the filter did not run - the NemesIIS
+  # request shape would then die with 400 colon/maxUrlLength before compilation.
+  try {
+    $c = New-Object System.Net.Sockets.TcpClient
+    $c.Connect('127.0.0.1', 80)
+    $s = $c.GetStream()
+    $req = [System.Text.Encoding]::ASCII.GetBytes("GET /(X(A))/Default.aspx HTTP/1.1`r`nHost: 127.0.0.1`r`nUser-Agent: sbob-demo-filter-probe`r`nConnection: close`r`n`r`n")
+    $s.Write($req, 0, $req.Length)
+    $buf = New-Object byte[] 65536
+    $resp = New-Object System.Text.StringBuilder
+    while (($n = $s.Read($buf, 0, $buf.Length)) -gt 0) { [void]$resp.Append([System.Text.Encoding]::ASCII.GetString($buf, 0, $n)) }
+    $c.Close()
+    $full = $resp.ToString()
+    Write-Host ('filter probe /(X(A))/Default.aspx -> ' + ($full -split "`r`n")[0] + '  (200 = aspnet_filter stripped the cookieless token; 404 = it did not)')
+  } catch { Write-Host "filter probe failed: $($_.Exception.Message)" }
+
   Write-Host '=== phase: clear-security-log ==='
   wevtutil cl Security | Out-Null
   # drop the harness's own verify-connect from the sink log so window 0 starts clean
