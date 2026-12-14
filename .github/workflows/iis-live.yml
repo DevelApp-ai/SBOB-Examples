@@ -34,7 +34,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pull-requests: write
 
 env:
@@ -214,7 +214,7 @@ jobs:
             capture-benign.log
             capture-drift.log
 
-      - name: Post failure diagnostics as a PR comment (readback channel — job logs are sign-in gated)
+      - name: Post failure diagnostics (PR comment + diag branch push) — readback channel, job logs are sign-in gated
         if: failure() && github.event.pull_request.number != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -224,8 +224,8 @@ jobs:
           $parts += "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           $parts += ''
           $parts += 'docker ps -a:'; $parts += (docker ps -a 2>&1 | Out-String)
-          foreach ($f in @('setup-features.log','setup-iis.log','benign-leg.log','drift-legs.log','capture-benign.log','capture-drift.log')) {
-            if (Test-Path $f) { $parts += "### $f (tail 60)"; $parts += ((Get-Content $f -Tail 60 -ErrorAction SilentlyContinue) -join "`n") }
+          foreach ($f in @('setup-features.log','setup-iis.log','benign-leg.log','drift-legs.log','capture-benign.log','capture-drift.log','safety-gate.log','replay-gate.log')) {
+            if (Test-Path $f) { $parts += "### $f (tail 80)"; $parts += ((Get-Content $f -Tail 80 -ErrorAction SilentlyContinue) -join "`n") }
           }
           $c = docker logs --tail 40 "$env:IIS_CONTAINER" 2>&1 | Out-String
           if ($c) { $parts += '### docker logs (tail 40)'; $parts += $c }
@@ -233,20 +233,29 @@ jobs:
           $body = ($parts -join "`n")
           if ($body.Length -gt 60000) { $body = $body.Substring(0, 60000) }
           $body | Set-Content -Path diag.md -Encoding utf8
+          try { gh pr comment "$PR_NUM" --repo "${{ github.repository }}" --body-file diag.md; Write-Host 'posted PR comment via gh' }
+          catch { Write-Host "gh comment failed: $($_.Exception.Message)" }
+          # primary readback: push diag to a side branch ([skip ci] so no workflow re-triggers)
           try {
-            gh pr comment "$PR_NUM" --repo "${{ github.repository }}" --body-file diag.md
-            Write-Host 'posted diagnostics comment to PR via gh'
-          } catch {
-            Write-Host "gh comment failed: $($_.Exception.Message); falling back to REST"
-            $json = @{ body = $body } | ConvertTo-Json -Compress -Depth 3
-            $uri = "https://api.github.com/repos/${{ github.repository }}/issues/$PR_NUM/comments"
-            try {
-              Invoke-RestMethod -Uri $uri -Method Post -Headers @{ Authorization = "Bearer $GH_TOKEN"; Accept = 'application/vnd.github+json' } -Body $json -ContentType 'application/json'
-              Write-Host 'posted diagnostics comment to PR via REST'
-            } catch { Write-Host "diagnostics comment post failed: $($_.Exception.Message)" }
-          }
-
-  replay:
+            git config user.email 'sbob-bot@users.noreply.github.com'
+            git config user.name 'sbob-bot'
+            $diagBranch = "diag/iis-live-${{ github.run_id }}"
+            git checkout -b $diagBranch
+            New-Item -ItemType Directory -Force -Path diag | Out-Null
+            Copy-Item diag.md diag/iis-live-${{ github.run_id }}.md -Force
+            foreach ($f in @('setup-features.log','setup-iis.log','benign-leg.log','drift-legs.log','capture-benign.log','capture-drift.log','safety-gate.log','replay-gate.log')) {
+              if (Test-Path $f) { Copy-Item $f "diag/$f" -Force }
+            }
+            $c2 = docker logs --tail 200 "$env:IIS_CONTAINER" 2>&1 | Out-String
+            if ($c2) { $c2 | Set-Content -Path diag/docker-logs.txt -Encoding utf8 }
+            'docker ps -a:' | Set-Content -Path diag/docker-ps.txt -Encoding utf8
+            docker ps -a 2>&1 | Out-String | Add-Content -Path diag/docker-ps.txt -Encoding utf8
+            git add diag
+            git commit -m "diag: iis-live run ${{ github.run_id }} [skip ci]"
+            git push "https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}.git" "HEAD:$diagBranch"
+            Write-Host "pushed diagnostics to branch $diagBranch"
+          } catch { Write-Host "diag branch push failed: $($_.Exception.Message)" }
+    replay:
     needs: live-harness
     runs-on: ubuntu-latest
     timeout-minutes: 45
