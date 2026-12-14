@@ -1,0 +1,13 @@
+=== phase: audit-policy ===
+auditpol Process Creation=Success + IncludeCommandLine=1 set
+System audit policy
+
+Category/Subcategory                      Setting
+Detailed Tracking
+  Process Creation                        Success
+
+
+=== phase: loopback-sink ===
+loopback sink on 127.0.0.1:8443 up: True
+=== phase: clear-security-log ===
+SBOB-DEMO setup complete: 4688 auditing armed, loopback sink up
