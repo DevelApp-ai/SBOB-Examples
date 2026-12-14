@@ -60,4 +60,28 @@ Write-Host "WinSxS webadmin component: $($d.Name)"
 # actually fetch over loopback (certutil -urlcache -f http://127.0.0.1/stage.dll)
 [System.IO.File]::WriteAllBytes("$wwwroot\stage.dll", [System.Text.Encoding]::ASCII.GetBytes('SBOB-DEMO staging fixture, loopback-only'))
 
+# --- ensure the global ASP.NET cookieless-session ISAPI filter is registered ---
+# Stock VMs get it from aspnet_regiis; the mcr iis container image registers the
+# ASP.NET extension mapping but can omit the global <isapiFilters> entry for
+# aspnet_filter.dll. Without it the /(X(A))/ cookieless rewrite never runs and
+# ASP.NET answers 400 "potentially dangerous Request.Path (:)" before any page
+# is compiled. CVE-2026-142748 gadget B needs the filter (public PoC README:
+# "the default cookieless-session filter" is a stated lab requirement).
+$appcmd = "$env:windir\system32\inetsrv\appcmd.exe"
+$lst = (& $appcmd list config -section:system.webServer/isapiFilters 2>&1 | Out-String)
+Write-Host "isapiFilters before:`n$lst"
+if ($lst -notlike '*aspnet_filter*') {
+  $fpath = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\aspnet_filter.dll"
+  $spec = '/+"[name=''ASP.NET_4.0.30319.0'',path=''' + $fpath + ''',enabled=''True'',enableCache=''True'',preCondition=''bitness64'']"'
+  & $appcmd set config -section:system.webServer/isapiFilters $spec /commit:apphost 2>&1 | Out-String | Write-Host
+  $lst2 = (& $appcmd list config -section:system.webServer/isapiFilters 2>&1 | Out-String)
+  Write-Host "isapiFilters after:`n$lst2"
+  if ($lst2 -notlike '*aspnet_filter*') { Write-Host 'SETUP-FEATURES-FAILED: could not register aspnet_filter.dll global ISAPI filter'; exit 1 }
+  Write-Host 'registered global ISAPI filter ASP.NET_4.0.30319.0 (aspnet_filter.dll, bitness64)'
+} else {
+  Write-Host 'aspnet_filter.dll global ISAPI filter already present'
+}
+$ss = (& $appcmd list config -section:system.webServer/sessionState 2>&1 | Out-String)
+Write-Host ("sessionState: " + ($ss.Trim() -replace '\s+', ' '))
+
 Write-Host 'SBOB-DEMO features staged (container restart applies the feature state)'
