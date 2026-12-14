@@ -161,6 +161,20 @@ async function login(api: string, user: string, pass: string): Promise<string> {
   return token;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Wazuh 4.14 rate-limits PUT /logtest per minute (HTTP 429). Pace requests
+// and retry with exponential backoff so large replay windows survive the cap.
+let lastLogtestAt = 0;
+async function paceLogtest(): Promise<void> {
+  const minIntervalMs = 400;
+  const wait = lastLogtestAt + minIntervalMs - Date.now();
+  if (wait > 0) await sleep(wait);
+  lastLogtestAt = Date.now();
+}
+
 async function putLog(
   api: string,
   jwt: string,
@@ -180,12 +194,16 @@ async function putLog(
   // Transfer-Encoding: chunked on a reused keep-alive socket, which the
   // 4.14 API rejects with HTTP 400 "RequestBody is required"
   const body = JSON.stringify(payload);
-  const reply = await requestRaw(
-    `${api}/logtest`,
-    "PUT",
-    { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json", "Content-Length": String(body.length) },
-    body,
-  );
+  const headers = { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json", "Content-Length": String(body.length) };
+  await paceLogtest();
+  let reply = await requestRaw(`${api}/logtest`, "PUT", headers, body);
+  for (let attempt = 0; reply.status === 429 && attempt < 12; attempt++) {
+    const waitMs = Math.min(10_000 * 2 ** attempt, 60_000);
+    console.error(`PUT /logtest HTTP 429 (attempt ${attempt + 1}/12) — backing off ${waitMs / 1000}s`);
+    await sleep(waitMs);
+    await paceLogtest();
+    reply = await requestRaw(`${api}/logtest`, "PUT", headers, body);
+  }
   if (reply.status !== 200) {
     throw new Error(`PUT /logtest failed (HTTP ${reply.status}): ${reply.body.slice(0, 200)}`);
   }
