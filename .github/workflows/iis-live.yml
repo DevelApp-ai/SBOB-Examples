@@ -232,12 +232,19 @@ jobs:
           $parts += '```'
           $body = ($parts -join "`n")
           if ($body.Length -gt 60000) { $body = $body.Substring(0, 60000) }
-          $json = @{ body = $body } | ConvertTo-Json -Compress
-          $uri = "https://api.github.com/repos/${{ github.repository }}/issues/$PR_NUM/comments"
+          $body | Set-Content -Path diag.md -Encoding utf8
           try {
-            Invoke-RestMethod -Uri $uri -Method Post -Headers @{ Authorization = "Bearer $GH_TOKEN"; Accept = 'application/vnd.github+json' } -Body $json -ContentType 'application/json'
-            Write-Host 'posted diagnostics comment to PR'
-          } catch { Write-Host "diagnostics comment post failed: $($_.Exception.Message)" }
+            gh pr comment "$PR_NUM" --repo "${{ github.repository }}" --body-file diag.md
+            Write-Host 'posted diagnostics comment to PR via gh'
+          } catch {
+            Write-Host "gh comment failed: $($_.Exception.Message); falling back to REST"
+            $json = @{ body = $body } | ConvertTo-Json -Compress -Depth 3
+            $uri = "https://api.github.com/repos/${{ github.repository }}/issues/$PR_NUM/comments"
+            try {
+              Invoke-RestMethod -Uri $uri -Method Post -Headers @{ Authorization = "Bearer $GH_TOKEN"; Accept = 'application/vnd.github+json' } -Body $json -ContentType 'application/json'
+              Write-Host 'posted diagnostics comment to PR via REST'
+            } catch { Write-Host "diagnostics comment post failed: $($_.Exception.Message)" }
+          }
 
   replay:
     needs: live-harness
