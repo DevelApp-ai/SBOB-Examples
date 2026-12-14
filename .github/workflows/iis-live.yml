@@ -255,7 +255,8 @@ jobs:
             git push "https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}.git" "HEAD:$diagBranch"
             Write-Host "pushed diagnostics to branch $diagBranch"
           } catch { Write-Host "diag branch push failed: $($_.Exception.Message)" }
-    replay:
+
+  replay:
     needs: live-harness
     runs-on: ubuntu-latest
     timeout-minutes: 45
