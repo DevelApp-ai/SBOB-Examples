@@ -487,6 +487,23 @@ jobs:
             echo "Expected live drift: \`$EXPECT_LIVE_DRIFT_IDS\` (honest absences: \`$EXPECT_LIVE_DRIFT_ABSENT\`)"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Post replay failure diagnostics to the PR
+        if: failure() && github.event.pull_request.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+        run: |
+          {
+            echo "## iis-live replay failure diagnostics - run $GITHUB_RUN_ID"
+            echo '```'
+            for f in transpile-iis-live.log restart.log live-benign-gate.log live-drift-gate.log; do
+              if [ -f "$f" ]; then echo "### $f (tail 60)"; tail -60 "$f"; fi
+            done
+            echo "### failed-step log (gh run view --log-failed)"
+            gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --log-failed 2>&1 | tail -n 150 || true
+            echo '```'
+          } > replay-diag.md
+          gh pr comment "$PR_NUM" --repo "$GITHUB_REPOSITORY" --body-file replay-diag.md || true
       - name: Failure diagnostics (annotations + step summary)
         if: failure()
         run: |
