@@ -480,14 +480,14 @@ jobs:
             --api "$WAZUH_API" \
             --file telemetry-run/benign.audit --mode benign --repeats 8 2>&1 | tee live-benign-gate.log
 
-      - name: "Live gate — drift fires opens drift 100721 + egress base 100730 (sustained 100722); exec drift 100711 stays absent (100211 precedent)"
+      - name: "Live gate — drift fires opens drift 100721 + egress event 100733 (logtest reports the (3,3) child of egress base 100730 for the sink connect; sustained 100722); exec drift 100711 stays absent (100211 precedent)"
         run: |
           set -o pipefail
           SBOB_WAZUH_API_USER="$WAZUH_API_USER" SBOB_WAZUH_API_PASS="$WAZUH_API_PASS" \
             node scenarios/terraform-provider/harness/logtest-replay.ts \
             --api "$WAZUH_API" \
             --file telemetry-run/drift.audit --mode drift \
-            --expect 100721,100730 \
+            --expect 100721,100733 \
             --expect-absent 100711 \
             --expect-sustained 100722 \
             --repeats 8 2>&1 | tee live-drift-gate.log
