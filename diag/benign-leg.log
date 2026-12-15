@@ -1,0 +1,8 @@
+=== benign leg ===
+benign GET #1 OK
+post-recycle GET #1 OK
+benign GET #2 OK
+post-recycle GET #2 OK
+benign GET #3 OK
+post-recycle GET #3 OK
+benign leg complete (3 request+recycle cycles)
