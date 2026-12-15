@@ -41,10 +41,34 @@ import { pathToFileURL } from "node:url";
 // ---------------------------------------------------------------------------
 
 export function corpusLines(text: string): string[] {
-  return text
+  const raw = text
     .split("\n")
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !l.startsWith("#"));
+  // Join the audit records of one event (same serial) into a single line —
+  // the joined shape the production agent emits and the shipped auditd
+  // decoder family co-decodes (issue #50: a lone PATH/SOCKADDR record
+  // decodes no audit.key, so key-scoped drift rules can never fire on
+  // unjoined replay).
+  const out: string[] = [];
+  let cur = "";
+  let curSerial = "";
+  const serialOf = (l: string): string => {
+    const m = l.match(/msg=audit\([^:]*:(\d+)\)/);
+    return m ? m[1] : "";
+  };
+  for (const l of raw) {
+    const s = serialOf(l);
+    if (s !== "" && s === curSerial) {
+      cur += " " + l.replace(/^node=\S+\s+/, "");
+    } else {
+      if (cur !== "") out.push(cur);
+      cur = l;
+      curSerial = s;
+    }
+  }
+  if (cur !== "") out.push(cur);
+  return out;
 }
 
 function asRecord(v: unknown): Record<string, unknown> | null {
