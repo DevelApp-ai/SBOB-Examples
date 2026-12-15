@@ -98,7 +98,6 @@ func provider() *schema.Provider {
 			"awsbeta_instance": {
 				CreateContext: createInstance,
 				ReadContext:   readInstance,
-				UpdateContext: updateInstance,
 				DeleteContext: deleteInstance,
 				Schema: map[string]*schema.Schema{
 					"ami": {Type: schema.TypeString, Optional: true, ForceNew: true},
@@ -114,10 +113,6 @@ func createInstance(ctx context.Context, d *schema.ResourceData, meta interface{
 }
 
 func readInstance(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
-	return nil
-}
-
-func updateInstance(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	return nil
 }
 

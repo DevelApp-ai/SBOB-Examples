@@ -19,11 +19,19 @@
 #     not exec drift — scenario A 100211 precedent: code running INSIDE a
 #     declared provider process is not exec drift). The provider's
 #     observable sins are the opens + egress below, not exec.
-#   - opens: workspace *.tf read, the lock file, the .terraform/ plugin
-#     cache, local state files, resolver read. Credential paths (~/.aws/,
-#     ~/.terraform.d/, /proc/*/environ) are deliberately UNDECLARED: a
-#     stealer reading cloud keys drifts here (and trips the sensitive-file
-#     overlay where mapped).
+#   - opens: the whole /workspace working tree via /workspace/* (SBoB path
+#     wildcards are whole-segment only, so the coarse form is the honest
+#     declaration: it covers the *.tf sources, the lock file, the
+#     .terraform/ plugin cache, the state files AND the temp dir — the
+#     harness points TMPDIR at /workspace/tmp so go-plugin/terraform temp
+#     files stay inside the declared tree), plus the resolver read, the CLI
+#     config files (/root/.terraformrc, /root/.terraform.d/credentials.tfrc
+#     — terraform itself reads both every run) and the Go runtime's steady
+#     reads (/sys/kernel/mm/transparent_hugepage/hpage_pmd_size,
+#     /proc/sys/net/core/somaxconn, /etc/localtime + the zoneinfo lookup
+#     forms). Cloud-credential paths (~/.aws/) and /proc/*/environ are
+#     deliberately UNDECLARED: a stealer reading cloud keys or sweeping
+#     process env drifts here.
 #   - egress: registry.terraform.io + the declared release mirror only
 #     (TCP 443). A POST to any other peer — a raw-IP collection server
 #     included — is egress drift; the loopback sink stand-in is never
@@ -55,16 +63,30 @@ spec:
   - path: /workspace/.terraform/providers/*
     args: ['…']
   opens:
-  - flags: [O_RDONLY]
-    path: /workspace/*.tf
-  - flags: [O_RDONLY]
-    path: /workspace/.terraform.lock.hcl
+  # whole workspace working tree incl. TMPDIR=/workspace/tmp (rw):
+  # *.tf sources, .terraform.lock.hcl, .terraform/ plugin cache, *.tfstate,
+  # go-plugin handshake temp files
   - flags: [O_RDONLY, O_WRONLY, O_CREAT]
-    path: /workspace/.terraform/*
-  - flags: [O_RDONLY, O_WRONLY, O_CREAT]
-    path: /workspace/*.tfstate
+    path: /workspace/*
   - flags: [O_RDONLY]
     path: /etc/resolv.conf
+  - flags: [O_RDONLY]
+    path: /root/.terraformrc
+  - flags: [O_RDONLY]
+    path: /root/.terraform.d/credentials.tfrc
+  # Go runtime steady-state reads
+  - flags: [O_RDONLY]
+    path: /sys/kernel/mm/transparent_hugepage/hpage_pmd_size
+  - flags: [O_RDONLY]
+    path: /proc/sys/net/core/somaxconn
+  - flags: [O_RDONLY]
+    path: /etc/localtime
+  - flags: [O_RDONLY]
+    path: /usr/share/zoneinfo/*
+  # fixture note: the provider binary is built with the CI runner's Go, so
+  # its compiled-in GOROOT zoneinfo lookup is attempted at runtime
+  - flags: [O_RDONLY]
+    path: /opt/hostedtoolcache/*
   egress:
   - identifier: terraform-registry
     type: external
