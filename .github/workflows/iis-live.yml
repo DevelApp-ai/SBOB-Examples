@@ -66,6 +66,15 @@ jobs:
       - name: Checkout SBOB-Examples
         uses: actions/checkout@v4
 
+      - name: Wait for the Docker daemon (windows runner service can be slow to start)
+        run: |
+          for ($i = 1; $i -le 60; $i++) {
+            docker info > $null 2>$null
+            if ($LASTEXITCODE -eq 0) { Write-Host "docker daemon up (attempt $i)"; exit 0 }
+            Start-Sleep -Seconds 5
+          }
+          Write-Host "::error::docker daemon did not come up on this runner after 5 minutes"
+          exit 1
       - name: Pull the pre-patch (2026-11-10) IIS lab image, record + enforce digest
         run: |
           $pulled = $false
