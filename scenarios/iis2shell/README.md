@@ -1,29 +1,45 @@
 # Scenario E: NemesIIS (CVE-2026-142748) — first Windows target
 
-Milestone M13, [issue #35](https://github.com/DevelApp-ai/SBOB-Examples/issues/35). Status: scaffold (TDS v1.4); harness + CI lanes land in follow-up PRs.
+Milestone M13, [issue #35](https://github.com/DevelApp-ai/SBOB-Examples/issues/35).
+Status: corpus increment merged (PR #42, green run 48950861551); live
+windows-2025 harness + replay lane landing in PR (iis-live.yml); AppLocker
+enforcement lane (iis-enforce.yml) next.
 
-Planned layout:
+Layout:
 
 ```
 scenarios/iis2shell/
-  harness/     post-exploit behavior scripts run FOR REAL in the disposable
-               Windows IIS container (w3wp child shell spawn, webshell drop,
-               loopback C2, file staging) + benign run
-  telemetry/   captured Sysmon windows from harness runs ({"win": ...} JSONL)
+  harness/     live harness run FOR REAL in the disposable Windows IIS
+               container on a windows-2025 runner: setup-iis.ps1 (classic
+               ASP.NET + Sysmon + loopback sink), probe-nemesiis.ps1
+               (defanged loopback-only #ExternalSource probe),
+               run-behaviors.ps1 (b1 shell spawn, b2 webshell drop, b3
+               loopback C2, b4 certutil staging + benign leg),
+               capture-sysmon.ps1 ({"win": ...} JSONL windows)
+  telemetry/   Sysmon JSONL corpora: synthetic (iis-benign/iis-drift
+               .win.jsonl, replayed by iis-detection.yml) + live-captured
+               windows land here from iis-live.yml runs
   workload/    iis-w3wp fixture notes (IIS image spec, unpatched .NET build)
   exploit/     NemesIIS request replay against the LAB container only (defanged)
 ```
 
-Safety: TDS §4 hard rules apply unchanged — loopback-only sink, synthetic
-fixtures, zero non-loopback sockets, watermark headers. The exploit is only
-ever replayed against the disposable lab container, never external hosts.
+Safety: TDS §4 hard rules apply unchanged and are enforced in-script —
+loopback-only probe target and sink, zero non-loopback sockets asserted in
+the container, watermark headers on every payload, synthetic fixtures only.
+The exploit is only ever replayed against the disposable lab container, never
+external hosts.
 
-Lanes: `iis-detection.yml` (windows-target transpile at SBoB pin `e0271464`,
-Sysmon corpus replay through wazuh-manager 4.14.6 via logtest-win-replay.py;
-live windows-2025 harness in the follow-up increment) and planned `iis-enforce.yml`
-(AppLocker enforcement in anger).
+Lanes:
 
-Note: the slot-6 registry entry (`iis-w3wp`) and the workload manifest
-`sbobs/workload/iis-w3wp.yaml` are allocated; the harness + CI lanes
-(`iis-detection.yml`, `iis-enforce.yml`) land in follow-up PRs, so lanes that
-transpile registry workloads are unaffected until then.
+- `iis-detection.yml` — windows-target transpile at SBoB pin `aed72027`
+  (PR #55 drive-letter path compiler; linux lanes keep `e0271464`),
+  synthetic Sysmon corpus replay through wazuh-manager 4.14.6 via
+  logtest-win-replay.py. GREEN: run 48950861551 (PR #42, squash d38a893) —
+  benign silent; drift 100616/100606/100626/100636/100607; sustained
+  100617/100627/100637. Verdicts stamped in docs/iis2shell/detection-evidence.md.
+- `iis-live.yml` — live harness on windows-2025 (digest-pinned pre-patch IIS
+  container) + live-window replay through the same hardened manager gates.
+- `iis-enforce.yml` — planned AppLocker enforcement-in-anger lane.
+
+The slot-6 registry entry (`iis-w3wp`) and the workload manifest
+`sbobs/workload/iis-w3wp.yaml` are allocated (PR #37).
