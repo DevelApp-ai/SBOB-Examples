@@ -24,22 +24,24 @@ try {
   auditpol /get /subcategory:"Process Creation" | Out-String | Write-Host
 
   Write-Host '=== phase: egress lockdown (TDS Sec. 4 enforcement) ==='
-  # The lab container is loopback-only BY CONSTRUCTION: block all non-loopback
-  # egress at the host firewall, so the run-behaviors.ps1 safety assertion
-  # ('zero non-loopback sockets') is physically true and cannot false-positive
-  # on OS background traffic. Run 49432773899 aborted on a Windows Update
-  # socket to 23.15.3.136:80 owned by a system pid; with the block below no
-  # non-loopback socket can ever become Established in this container.
+  # The lab container is loopback-only BY CONSTRUCTION, so the
+  # run-behaviors.ps1 safety assertion ('zero non-loopback sockets') is
+  # physically true and cannot false-positive on OS background traffic.
+  # Run 49432773899 aborted on a Windows Update socket to 23.15.3.136:80
+  # owned by a system pid. Windows Firewall cmdlets are unusable in
+  # process-isolated containers (MpsSvc/RPC endpoint mapper is absent - run
+  # 49713246991), so enforce at the routing layer instead: delete the default
+  # route. Nothing non-loopback can route, loopback is unaffected.
   foreach ($svc in @('wuauserv', 'bits', 'DiagTrack', 'WaaSMedicSvc', 'dmwappushservice')) {
-    try { Set-Service -Name $svc -StartupType Disabled -Force -ErrorAction Stop; Stop-Service -Name $svc -Force -ErrorAction Stop } catch { Write-Host "svc ${svc}: not stopped (ok if absent)" }
+    try { Stop-Service -Name $svc -Force -ErrorAction Stop } catch {}
+    try { Set-Service -Name $svc -StartupType Disabled -ErrorAction Stop } catch {}
   }
-  Set-NetFirewallProfile -Profile Domain, Private, Public -Enabled True
-  New-NetFirewallRule -DisplayName 'SBOB-LAB allow loopback egress' -Direction Outbound -Action Allow -RemoteAddress 127.0.0.0/8, ::1 -Profile Any -Priority 1 -ErrorAction SilentlyContinue | Out-Null
-  New-NetFirewallRule -DisplayName 'SBOB-LAB block non-loopback egress' -Direction Outbound -Action Block -RemoteAddress Any -Profile Any -Priority 2 -ErrorAction SilentlyContinue | Out-Null
+  route delete 0.0.0.0 mask 0.0.0.0 2>$null | Out-Null
+  route delete ::/0 2>$null | Out-Null
   $leak = $false
-  try { $c = New-Object System.Net.Sockets.TcpClient; $c.Connect('23.15.3.136', 80); $leak = $true; $c.Close() } catch { Write-Host 'egress probe to 23.15.3.136:80 blocked (expected)' }
-  if ($leak) { throw 'TDS Sec. 4: non-loopback egress is NOT blocked in the lab container' }
-  Write-Host 'egress lockdown active: non-loopback outbound blocked, loopback allowed'
+  try { $c = New-Object System.Net.Sockets.TcpClient; $c.Connect('23.15.3.136', 80); $leak = $true; $c.Close() } catch { Write-Host 'egress probe to 23.15.3.136:80 unroutable (expected)' }
+  if ($leak) { throw 'TDS Sec. 4: non-loopback egress is still possible in the lab container' }
+  Write-Host 'egress lockdown active: default route removed, loopback unaffected'
   Write-Host '=== phase: loopback-sink ==='
   New-Item -ItemType Directory -Force -Path "$lab\telemetry" | Out-Null
   $sinkScript = @'
