@@ -1,3 +1,4 @@
+
 name: iis-live
 
 # Scenario E (NemesIIS, CVE-2026-142748) M13 LIVE increment (issue #35):
@@ -416,10 +417,14 @@ jobs:
       - name: "Safety gate — captured telemetry is loopback-only (TDS Sec. 4)"
         run: |
           python3 - <<'PYEOF'
-          import json, sys
+          import json, os, sys
           bad = []
           for f in ("live-in/live-telemetry/iis-live-benign.win.jsonl", "live-in/live-telemetry/iis-live-drift.win.jsonl"):
-              for i, line in enumerate(open(f, encoding="utf-8"), 1):
+              if not os.path.exists(f):
+                  print("::error title=loopback-gate::missing telemetry file " + f)
+                  sys.exit(1)
+          for f in ("live-in/live-telemetry/iis-live-benign.win.jsonl", "live-in/live-telemetry/iis-live-drift.win.jsonl"):
+              for i, line in enumerate(open(f, encoding="utf-8-sig"), 1):
                   line = line.strip()
                   if not line:
                       continue
@@ -434,6 +439,8 @@ jobs:
           if bad:
               print("FAIL: non-loopback indicators in captured telemetry")
               for b in bad: print("  " + b)
+              for b in bad[:8]:
+                  print("::error title=loopback-gate::" + b[:1000].replace("\n", "~"))
               sys.exit(1)
           print("OK: captured live telemetry is loopback-only (TDS Sec. 4)")
           PYEOF

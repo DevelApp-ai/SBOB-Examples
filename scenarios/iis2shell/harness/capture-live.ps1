@@ -1,3 +1,4 @@
+
 # capture-live.ps1 - export a window of the lab's NATIVE telemetry as
 # {"win": {...}} JSONL in the Sysmon EID 1/3/11 shape the windows rules read.
 #
@@ -130,7 +131,11 @@ function ToWinJson($m) {
   ([pscustomobject][ordered]@{ win = [ordered]@{ system = $sys; eventdata = $ed } } | ConvertTo-Json -Depth 8 -Compress)
 }
 $lines = foreach ($m in $scoped) { ToWinJson $m }
-if ($lines) { $lines | Set-Content -Path $Out -Encoding UTF8 } else { @() | Set-Content -Path $Out -Encoding UTF8 }
+# PS 5.1 Set-Content -Encoding UTF8 writes a BOM, which breaks the
+# replay-side json.loads (utf-8) on the first line - write BOM-less.
+$outLines = @($lines | Where-Object { $null -ne $_ })
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllLines($Out, [string[]]$outLines, $utf8NoBom)
 Write-Host "captured $($scoped.Count) scoped events (w3wp-tree pids: $($tree.Count)) after Security record $SinceRecordId -> $Out"
 $maxId = 0
 foreach ($e in $events) { if ($e.RecordId -gt $maxId) { $maxId = $e.RecordId } }
