@@ -1,0 +1,47 @@
+At C:\sbob-lab\harness\setup-iis.ps1:61 char:1
++ $ErrorActionPreference = 'Continue'
++ ~~~~~~~~~~~~~~~~~~~~~~
+Missing closing ')' after expression in 'if' statement.
+At C:\sbob-lab\harness\setup-iis.ps1:86 char:67
++ ... nt; $c.Connect('127.0.0.1', 8443); $ok = $true; $c.Close() } catch {}
++                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Unexpected token '127.0.0.1', 8443); $ok = $true; $c.Close() } catch {}
+  Write-Host "loopback sink on 127.0.0.1:8443 up: $ok"
+  if (-not $ok) { throw 'loopback' in expression or statement.
+At C:\sbob-lab\harness\setup-iis.ps1:86 char:73
++ ... = New-Object System.Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 84 ...
++                                                                  ~
+Missing property name after reference operator.
+At C:\sbob-lab\harness\setup-iis.ps1:88 char:35
++   if (-not $ok) { throw 'loopback sink did not come up on 127.0.0.1:8 ...
++                                   ~~~~
+Unexpected token 'sink' in expression or statement.
+At C:\sbob-lab\harness\setup-iis.ps1:105 char:139
++ ... ")[0] + '  (200 = aspnet_filter stripped the cookieless token; 404 =  ...
++                                                                  ~
+Missing closing ')' in expression.
+At C:\sbob-lab\harness\setup-iis.ps1:56 char:58
++     foreach ($line in @(cmd /c 'route print -4 2^>nul')) {
++                                                          ~
+Missing closing '}' in statement block or type definition.
+At C:\sbob-lab\harness\setup-iis.ps1:55 char:23
++   if ($removed -eq 0) {
++                       ~
+Missing closing '}' in statement block or type definition.
+At C:\sbob-lab\harness\setup-iis.ps1:18 char:5
++ try {
++     ~
+Missing closing '}' in statement block or type definition.
+At C:\sbob-lab\harness\setup-iis.ps1:105 char:157
++ ... 00 = aspnet_filter stripped the cookieless token; 404 = it did not)')
++                                                                       ~
+The Try statement is missing its Catch or Finally block.
+At C:\sbob-lab\harness\setup-iis.ps1:105 char:157
++ ... 00 = aspnet_filter stripped the cookieless token; 404 = it did not)')
++                                                                       ~
+Unexpected token ')' in expression or statement.
+Not all parse errors were reported.  Correct the reported errors and try again.
+    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordEx 
+   ception
+    + FullyQualifiedErrorId : MissingEndParenthesisAfterStatement
+ 
