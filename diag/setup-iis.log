@@ -1,0 +1,21 @@
+=== phase: audit-policy ===
+auditpol Process Creation=Success + IncludeCommandLine=1 set
+System audit policy
+
+Category/Subcategory                      Setting
+Detailed Tracking
+  Process Creation                        Success
+
+
+=== phase: egress lockdown (TDS Sec. 4 enforcement) ===
+SETUP-FAILED: The route deletion failed: Element not found.
+--- diagnostics ---
+System audit policy
+
+Category/Subcategory                      Setting
+Detailed Tracking
+  Process Creation                        Success
+
+
+lab: harness
+lab: telemetry
