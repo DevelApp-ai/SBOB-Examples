@@ -1,0 +1,26 @@
+=== phase: audit-policy ===
+auditpol Process Creation=Success + IncludeCommandLine=1 set
+System audit policy
+
+Category/Subcategory                      Setting
+Detailed Tracking
+  Process Creation                        Success
+
+
+=== phase: egress lockdown (TDS Sec. 4 enforcement) ===
+svc wuauserv: not stopped (ok if absent)
+svc bits: not stopped (ok if absent)
+svc DiagTrack: not stopped (ok if absent)
+svc WaaSMedicSvc: not stopped (ok if absent)
+svc dmwappushservice: not stopped (ok if absent)
+SETUP-FAILED: There are no more endpoints available from the endpoint mapper. 
+--- diagnostics ---
+System audit policy
+
+Category/Subcategory                      Setting
+Detailed Tracking
+  Process Creation                        Success
+
+
+lab: harness
+lab: telemetry
