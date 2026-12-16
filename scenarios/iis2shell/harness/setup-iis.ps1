@@ -23,6 +23,23 @@ try {
   Write-Host 'auditpol Process Creation=Success + IncludeCommandLine=1 set'
   auditpol /get /subcategory:"Process Creation" | Out-String | Write-Host
 
+  Write-Host '=== phase: egress lockdown (TDS Sec. 4 enforcement) ==='
+  # The lab container is loopback-only BY CONSTRUCTION: block all non-loopback
+  # egress at the host firewall, so the run-behaviors.ps1 safety assertion
+  # ('zero non-loopback sockets') is physically true and cannot false-positive
+  # on OS background traffic. Run 49432773899 aborted on a Windows Update
+  # socket to 23.15.3.136:80 owned by a system pid; with the block below no
+  # non-loopback socket can ever become Established in this container.
+  foreach ($svc in @('wuauserv', 'bits', 'DiagTrack', 'WaaSMedicSvc', 'dmwappushservice')) {
+    try { Set-Service -Name $svc -StartupType Disabled -Force -ErrorAction Stop; Stop-Service -Name $svc -Force -ErrorAction Stop } catch { Write-Host "svc ${svc}: not stopped (ok if absent)" }
+  }
+  Set-NetFirewallProfile -Profile Domain, Private, Public -Enabled True
+  New-NetFirewallRule -DisplayName 'SBOB-LAB allow loopback egress' -Direction Outbound -Action Allow -RemoteAddress 127.0.0.0/8, ::1 -Profile Any -Priority 1 -ErrorAction SilentlyContinue | Out-Null
+  New-NetFirewallRule -DisplayName 'SBOB-LAB block non-loopback egress' -Direction Outbound -Action Block -RemoteAddress Any -Profile Any -Priority 2 -ErrorAction SilentlyContinue | Out-Null
+  $leak = $false
+  try { $c = New-Object System.Net.Sockets.TcpClient; $c.Connect('23.15.3.136', 80); $leak = $true; $c.Close() } catch { Write-Host 'egress probe to 23.15.3.136:80 blocked (expected)' }
+  if ($leak) { throw 'TDS Sec. 4: non-loopback egress is NOT blocked in the lab container' }
+  Write-Host 'egress lockdown active: non-loopback outbound blocked, loopback allowed'
   Write-Host '=== phase: loopback-sink ==='
   New-Item -ItemType Directory -Force -Path "$lab\telemetry" | Out-Null
   $sinkScript = @'
