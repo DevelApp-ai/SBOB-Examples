@@ -44,6 +44,16 @@ spec:
   execs:
   - path: "C:\\Windows\\System32\\inetsrv\\w3wp.exe"
     args: ["C:\\Windows\\System32\\inetsrv\\w3wp.exe", "-ap", "⋯"]
+  # Live-benign amendment (2027-01-01, run 53065553981): classic ASP.NET
+  # first-request dynamic compilation spawns the Framework64 compiler as
+  # w3wp children on a cold app pool - undeclared, so rule 100616 fired 3x on
+  # the LIVE BENIGN window the moment the capture eventdata serialization was
+  # fixed. Declared here (path-only, no args: the args-drift rule 100606 only
+  # applies to entries that declare args, and a compiler command line is not a
+  # stable contract surface). The NemesIIS drift legs (cmd/powershell/staging/
+  # C2) remain undeclared and still fire.
+  - path: "C:\\Windows\\Microsoft.NET\\Framework64\\*\\csc.exe"
+  - path: "C:\\Windows\\Microsoft.NET\\Framework64\\*\\VBCSCompiler.exe"
   opens:
   - flags: [O_RDONLY]
     path: "C:\\inetpub\\wwwroot\\*"
