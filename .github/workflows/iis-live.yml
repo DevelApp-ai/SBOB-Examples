@@ -445,6 +445,31 @@ jobs:
           print("OK: captured live telemetry is loopback-only (TDS Sec. 4)")
           PYEOF
 
+      - name: "Replay-input summary (distinct event fields per window)"
+        run: |
+          python3 - <<'PYEOF' | tee replay-input-summary.log
+          import json, collections
+          for f in ("live-in/live-telemetry/iis-live-benign.win.jsonl", "live-in/live-telemetry/iis-live-drift.win.jsonl"):
+              print("---", f)
+              imgs, tgts, dests = collections.Counter(), collections.Counter(), collections.Counter()
+              try:
+                  lines = open(f, encoding="utf-8-sig").read().splitlines()
+              except OSError as e:
+                  print("  (missing:", e, ")"); continue
+              for line in lines:
+                  line = line.strip()
+                  if not line: continue
+                  try: ev = json.loads(line)
+                  except Exception: continue
+                  ed = (ev.get("win") or {}).get("eventdata") or {}
+                  if ed.get("image"): imgs[ed["image"]] += 1
+                  if ed.get("targetFilename"): tgts[ed["targetFilename"]] += 1
+                  if ed.get("destinationIp"): dests[str(ed["destinationIp"]) + ":" + str(ed.get("destinationPort", ""))] += 1
+              print("  image:", dict(imgs))
+              print("  targetFilename:", dict(tgts))
+              print("  dest:", dict(dests))
+          PYEOF
+
       - name: "Live gate — benign window silent (no drift rule ids)"
         run: |
           set -o pipefail
@@ -512,7 +537,7 @@ jobs:
           {
             echo "## iis-live replay failure diagnostics - run $GITHUB_RUN_ID"
             echo '```'
-            for f in transpile-iis-live.log restart.log live-benign-gate.log live-drift-gate.log; do
+            for f in transpile-iis-live.log restart.log replay-input-summary.log live-benign-gate.log live-drift-gate.log; do
               if [ -f "$f" ]; then echo "### $f (tail 60)"; tail -60 "$f"; fi
             done
             echo "### failed-step log (gh run view --log-failed)"
@@ -529,7 +554,7 @@ jobs:
             echo '```'
             docker ps -a 2>&1 | sed -n 1,20p || true
             docker exec "$WAZUH_CONTAINER" sh -c 'tail -40 /var/ossec/logs/ossec.log' 2>&1 || true
-            for f in transpile-iis-live.log restart.log live-benign-gate.log live-drift-gate.log live-in/drift-legs.log; do
+            for f in transpile-iis-live.log restart.log replay-input-summary.log live-benign-gate.log live-drift-gate.log live-in/drift-legs.log; do
               if [ -f "$f" ]; then echo "### $f (tail 40)"; tail -40 "$f"; fi
             done
             echo '```'
