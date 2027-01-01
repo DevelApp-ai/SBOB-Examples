@@ -29,6 +29,24 @@ $secChannel = 'Security'
 
 function lc([string]$s) { if ($s.Length -gt 1) { $s.Substring(0, 1).ToLower() + $s.Substring(1) } else { $s.ToLower() } }
 function hexdec([string]$h) { try { [string][Convert]::ToInt64($h, 16) } catch { $h } }
+# Normalize NT device-path prefixes to the drive-letter form the windows
+# rules and the iis-w3wp contract match on. Inside the Hyper-V-isolated lab
+# container the Security log reports 4688 process paths as
+# \Device\VhdHardDisk{<volume-guid>}\... - the volume GUID is a per-boot
+# container artifact, not workload behavior - while the contract (and the
+# committed synthetic corpus) use C:\... . Left as-is, every live EID 1 event
+# fires execs-drift 100616 (undeclared exec): observed 3x on the live
+# benign window in run 53197183258 (2027-01-01). The lab container's system
+# volume is C: by construction (setup-iis.ps1) and every watched path
+# (inetsrv, Framework64, Temp, inetpub) lives on it. Replaces ALL
+# occurrences so a device-path CommandLine token also normalizes.
+function normPath([string]$p) {
+  if ($p -and $p.StartsWith('\Device\')) {
+    $m = [regex]::Match($p, '^\\Device\\[^\\]+\\')
+    if ($m.Success) { return $p.Replace($m.Value, 'C:\') }
+  }
+  return $p
+}
 
 # --- Security events after SinceRecordId (4688 only) --------------------------
 $query = "<QueryList><Query Id='0' Path='$secChannel'><Select Path='$secChannel'>*[System[EventRecordID &gt; $SinceRecordId]]</Select></Query></QueryList>"
@@ -42,8 +60,8 @@ foreach ($e in $events) {
   foreach ($n in $x.Event.EventData.Data) { $d[(lc $n.Name)] = [string]$n.'#text' }
   $mapped += [pscustomobject][ordered]@{
     eid = '1'; srcEvent = '4688'
-    image = $d['newProcessName']; commandLine = $d['commandLine']
-    processId = (hexdec $d['newProcessId']); parentImage = $d['parentProcessName']
+    image = (normPath $d['newProcessName']); commandLine = (normPath $d['commandLine'])
+    processId = (hexdec $d['newProcessId']); parentImage = (normPath $d['parentProcessName'])
     parentProcessId = (hexdec $d['processId'])
     user = ($d['subjectDomainName'] + '\' + $d['subjectUserName'])
     recordId = $e.RecordId; time = $e.TimeCreated.ToUniversalTime().ToString('o')
