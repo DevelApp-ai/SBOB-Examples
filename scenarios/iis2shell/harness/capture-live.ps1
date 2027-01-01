@@ -125,8 +125,19 @@ function ToWinJson($m) {
     computer       = $env:COMPUTERNAME
   }
   $ed = [ordered]@{}
-  foreach ($k in $m.Keys) {
-    if ($k -notin @('eid', 'recordId', 'time')) { $ed[$k] = [string]$m[$k] }
+  # $m is a [pscustomobject], which has NO .Keys member (that belongs to the
+  # OrderedDictionary it was cast from): $m.Keys returned $null, the loop
+  # never ran, and EVERY eventdata field (image, targetFilename, initiated,
+  # srcEvent, ...) was silently dropped from the exported .win.jsonl. Only
+  # the win.system.eventID-keyed base rules could then match - observed on
+  # both failed live replays (Dec-16 run 49717434267, Jan-1 run 53063201667):
+  # drift window = 48x id=100615 + one id=100625, never the drift rules
+  # 100616/100626/100636; benign gate passed vacuously; the loopback safety
+  # gate saw no destinationIp at all. The corpus lane stayed green because it
+  # replays the committed synthetic corpus, not this script's output.
+  # Fix: iterate the PSObject's note properties (order-preserving).
+  foreach ($p in $m.PSObject.Properties) {
+    if ($p.Name -notin @('eid', 'recordId', 'time') -and $null -ne $p.Value) { $ed[$p.Name] = [string]$p.Value }
   }
   ([pscustomobject][ordered]@{ win = [ordered]@{ system = $sys; eventdata = $ed } } | ConvertTo-Json -Depth 8 -Compress)
 }
